@@ -63,8 +63,8 @@ async function semear(orgId: string, sessionId: string, groupChatId: string, con
     [orgId, sessionId, groupChatId],
   );
   const src = await q(
-    `insert into publication_sources(organization_id,name,base_url,api_key_encrypted)
-     values($1,'Sitio',$2,'cifrado-sintetico') on conflict (organization_id, base_url)
+    `insert into publication_sources(organization_id,name,base_url,api_key_encrypted,api_key_iv,api_key_tag)
+     values($1,'Sitio',$2,decode('00','hex'),decode('00','hex'),decode('00','hex')) on conflict (organization_id, base_url)
      do update set name = excluded.name returning id`,
     [orgId, url],
   );
@@ -179,7 +179,7 @@ describe("publicações a grupos: regras do banco", () => {
   it("o estado da corrida fica no vocabulário e a URL da fonte tem de ser https", async () => {
     await expect(q("update publication_runs set state='qualquer' where organization_id=$1", [org])).rejects.toThrow(/check/i);
     await expect(
-      q("insert into publication_sources(organization_id,name,base_url,api_key_encrypted) values($1,'x','http://inseguro.example.com','c')", [org]),
+      q("insert into publication_sources(organization_id,name,base_url,api_key_encrypted,api_key_iv,api_key_tag) values($1,'x','http://inseguro.example.com',decode('00','hex'),decode('00','hex'),decode('00','hex'))", [org]),
     ).rejects.toThrow(/check/i);
   });
 });

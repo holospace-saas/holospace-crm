@@ -1832,6 +1832,13 @@ export const AUDIT_ACTIONS = [
   // #4916 F3: o "Testar proxy" que PASSOU — grava a medição no canal e usou a
   // credencial guardada. Metadata: servidor, esquema e IP medido; nunca a senha.
   "channel.proxy_tested",
+  // Publicações a grupos (migration 9673). Metadata leva só ids e nomes de campos alterados:
+  // nunca a chave do site nem o texto das publicações.
+  "publicaciones.fuente_creada",
+  "publicaciones.destino_creado",
+  "publicaciones.destino_updated",
+  "publicaciones.grade_updated",
+  "publicaciones.funcion_updated",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */

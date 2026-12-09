@@ -14,7 +14,10 @@ create table if not exists public.publication_sources (
   kind text not null default 'wordpress_site' check (kind in ('wordpress_site')),
   name text not null check (length(btrim(name)) between 1 and 120),
   base_url text not null check (base_url ~ '^https://[^\s/]+(/[^\s]*)?$'),
-  api_key_encrypted text not null,
+  -- AES-256-GCM como `ai_provider_credentials` (lib/crypto/aes_gcm.ts): texto cifrado, iv e tag.
+  api_key_encrypted bytea not null,
+  api_key_iv bytea not null,
+  api_key_tag bytea not null,
   enabled boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),

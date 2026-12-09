@@ -14081,6 +14081,8 @@ export type Database = {
       publication_sources: {
         Row: {
           api_key_encrypted: string;
+          api_key_iv: string;
+          api_key_tag: string;
           base_url: string;
           created_at: string;
           enabled: boolean;
@@ -14093,6 +14095,8 @@ export type Database = {
         ComputedFields: never;
         Insert: {
           api_key_encrypted: string;
+          api_key_iv: string;
+          api_key_tag: string;
           base_url: string;
           created_at?: string;
           enabled?: boolean;
@@ -14104,6 +14108,8 @@ export type Database = {
         };
         Update: {
           api_key_encrypted?: string;
+          api_key_iv?: string;
+          api_key_tag?: string;
           base_url?: string;
           created_at?: string;
           enabled?: boolean;
