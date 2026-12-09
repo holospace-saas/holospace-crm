@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 
-import { test, expect, type BrowserContext, type Page } from "./helpers/test";
+import { esperarARevelacaoNasCargas, test, expect, type BrowserContext, type Page } from "./helpers/test";
 import { credenciaisSupabaseDeTeste } from "../../scripts/lib/env-de-teste";
 
 const credenciais = credenciaisSupabaseDeTeste();
@@ -54,8 +54,8 @@ async function criarPessoa(rotulo: string): Promise<{ id: string; email: string 
 
 async function entrar(page: Page, email: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(email);
-  await page.getByLabel(/senha|contraseña/i).fill(senha);
+  await page.getByLabel(/e-?mail/i).fill(email);
+  await page.getByLabel(/senha/i).fill(senha);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 60_000 });
 }
@@ -135,7 +135,7 @@ test("o dono cria o plano, os limites valem pela tela, e prazo e desligar a chav
     // PR 3a: /admin/cobranca em abas; a inicial é a Visão geral.
     await page.getByRole("tab", { name: "Planos" }).click();
     await page.getByLabel("Nome do plano").fill(NOME_DO_PLANO);
-    await page.getByLabel("Preço (R$)").fill("49,90");
+    await page.getByLabel("Preço (BRL)").fill("49,90");
     await page.getByLabel("Dias de teste grátis").fill("5");
     await page.getByLabel("Máximo de pessoas").fill("1");
     await page.getByLabel("Máximo de números conectados").fill("1");
@@ -161,6 +161,7 @@ test("o dono cria o plano, os limites valem pela tela, e prazo e desligar a chav
 
     // ── 3. A admin de B: faixa, e o convite recusado antes do e-mail ────────
     const ctxB = await browser.newContext();
+    ctxB.on("page", esperarARevelacaoNasCargas);
     contextos.push(ctxB);
     const pB = await ctxB.newPage();
     pB.setDefaultTimeout(20_000);

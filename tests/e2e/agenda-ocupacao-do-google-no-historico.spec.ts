@@ -15,7 +15,7 @@ import { irParaASemanaSeguinte } from "./helpers/agenda-semana-integra";
  * ═══ O achado ═══════════════════════════════════════════════════════════════
  *
  * `GradeDaAgenda` trata a origem `google_sync` com cuidado: `disabled`, sem
- * arraste, sem clique, com o rótulo dizendo "ocupado na agenda do Google". O
+ * arraste, sem clique, com o rótulo dizendo "ocupado na agenda externa". O
  * comentário do próprio componente nomeia a razão — "deixar o clique disponível
  * prometeria uma ação que não existe — o defeito do 'controle decorativo' que
  * esta base já pagou uma vez".
@@ -65,8 +65,8 @@ function admin() {
 async function entrar(page: Page, creds: Creds) {
   const usuario = creds.users.manager!;
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(usuario.email);
-  await page.getByLabel(/senha|contraseña/i).fill(creds.password);
+  await page.getByLabel(/e-?mail/i).fill(usuario.email);
+  await page.getByLabel(/senha/i).fill(creds.password);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL(/\/app(\/|$)/, { timeout: 20_000 });
   await page.goto("/app/agenda");

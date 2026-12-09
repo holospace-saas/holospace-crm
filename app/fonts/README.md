@@ -23,6 +23,8 @@ que o `next/font/google` baixava.
 | `jetbrains-mono-100-800-latin.woff2` | JetBrains Mono | variável 100–800 | latin | `jetbrainsmono/v24` |
 | `dm-sans-100-1000-latin.woff2` | DM Sans | variável 100–1000 | latin | `dmsans/v17` (marca holospace, corpo) |
 | `archivo-100-900-latin.woff2` | Archivo | variável 100–900 | latin | `archivo/v25` (marca holospace, títulos) |
+| `sora-100-800-latin.woff2` | Sora | variável 100–800 | latin | `sora/v17` |
+| `inter-100-900-latin.woff2` | Inter | variável 100–900 | latin | `inter/v20` |
 
 ## Como baixar de novo
 

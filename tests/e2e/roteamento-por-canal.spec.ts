@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 import { createClient } from "@supabase/supabase-js";
-import { expect, test, type BrowserContext, type Page } from "./helpers/test";
+import { esperarARevelacaoNasCargas, expect, test, type BrowserContext, type Page } from "./helpers/test";
 
 import { credenciaisSupabaseDeTeste } from "../../scripts/lib/env-de-teste";
 
@@ -24,8 +24,8 @@ async function insert(table: string, value: Record<string, unknown>): Promise<st
 
 async function login(page: Page, email: string, password: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(email);
-  await page.getByLabel(/senha|contraseña/i).fill(password);
+  await page.getByLabel(/e-?mail/i).fill(email);
+  await page.getByLabel(/senha/i).fill(password);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL(/\/app(?:\/|$)/);
 }
@@ -181,6 +181,7 @@ test("configura responsáveis por canal e o cron distribui sem misturar números
     });
 
     context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    context.on("page", esperarARevelacaoNasCargas);
     const page = await context.newPage();
     await login(page, manager.email, password);
     await page.goto("/app/settings/atendimento");
@@ -283,7 +284,12 @@ test("configura responsáveis por canal e o cron distribui sem misturar números
     expect(firstDrain.errors).toEqual([]);
     expect(firstDrain.batch_size).toBe(2);
     expect(firstDrain.outcomes.assigned).toBe(1);
-    expect(firstDrain.outcomes.requeued_no_eligible).toBe(1);
+    // A organização desta fixture nasce com `max_retries: 0` — nenhuma
+    // retentativa autorizada. Desde o #3916 o teto é de PARADA: o pedido da
+    // conversa sem vaga termina na primeira rodada (em vez de voltar `pending`
+    // a cada 15 min para sempre), e a conversa segue sem dono na fila.
+    expect(firstDrain.outcomes.exhausted_no_eligible).toBe(1);
+    expect(firstDrain.outcomes.requeued_no_eligible).toBe(0);
 
     const northAssigned = await db
       .from("conversations")

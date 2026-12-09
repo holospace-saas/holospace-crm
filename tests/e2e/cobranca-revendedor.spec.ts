@@ -23,7 +23,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 
-import { test, expect, type BrowserContext } from "./helpers/test";
+import { esperarARevelacaoNasCargas, test, expect, type BrowserContext } from "./helpers/test";
 import { extractAuthConfirmLink, seguirLinkDeAcesso, uniqueEmail, waitForEmail } from "./helpers/auth";
 import {
   assinaturaDe, contarAuditoria, criarPessoa, db, diasAtras, drenarAte, entrar, estadoDaOrg, fotografarChaves,
@@ -120,7 +120,7 @@ test("[P0] primeira cobrança: conectar, assinar, atrasar, suspender e voltar so
     await page.getByRole("tab", { name: "Planos" }).click();
     for (const [nome, preco] of [[ESSENCIAL, "49,90"], [PROFISSIONAL, "99,90"]] as const) {
       await page.getByLabel("Nome do plano").fill(nome);
-      await page.getByLabel("Preço (R$)").fill(preco);
+      await page.getByLabel("Preço (BRL)").fill(preco);
       await page.getByLabel("Dias de teste grátis").fill("7");
       await page.getByRole("button", { name: "Salvar plano" }).click();
       await expect(page.getByText(nome)).toBeVisible();
@@ -134,18 +134,19 @@ test("[P0] primeira cobrança: conectar, assinar, atrasar, suspender e voltar so
 
     // ── 3. O cliente se cadastra e nasce em teste grátis ────────────────────
     const ctxB = await browser.newContext();
+    ctxB.on("page", esperarARevelacaoNasCargas);
     contextos.push(ctxB);
     const pB = await ctxB.newPage();
     pB.setDefaultTimeout(20_000);
     const emailB = uniqueEmail("cobranca");
     await pB.goto("/login");
-    await pB.getByRole("link", { name: "Crear cuenta" }).click();
-    await pB.getByLabel("Nombre de la empresa").fill(EMPRESA);
-    await pB.getByLabel("Correo").fill(emailB);
-    await pB.getByLabel("Contraseña", { exact: true }).fill(senha);
-    await pB.getByLabel("Confirmar contraseña").fill(senha);
-    await pB.getByRole("button", { name: "Crear cuenta" }).click();
-    await expect(pB.getByText("Confirma tu correo")).toBeVisible();
+    await pB.getByRole("link", { name: "Criar conta" }).click();
+    await pB.getByLabel("Nome da empresa").fill(EMPRESA);
+    await pB.getByLabel("Email").fill(emailB);
+    await pB.getByLabel("Senha", { exact: true }).fill(senha);
+    await pB.getByLabel("Confirmar senha").fill(senha);
+    await pB.getByRole("button", { name: "Criar conta" }).click();
+    await expect(pB.getByText("Confirme seu e-mail")).toBeVisible();
     const confirmacao = extractAuthConfirmLink(await waitForEmail(emailB, "Confirme seu e-mail"), test.info().project.use.baseURL!);
     // Abrir o link não gasta o token (protege do verificador de links do e-mail): a pessoa aperta "Continuar".
     await seguirLinkDeAcesso(pB, confirmacao);

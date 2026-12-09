@@ -51,8 +51,8 @@ async function entrar(page: import("@playwright/test").Page, creds: Creds) {
   const usuario = creds.users.manager;
   if (!usuario) throw new Error(".e2e-creds.json sem o usuário `manager`");
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(usuario.email);
-  await page.getByLabel(/senha|contraseña/i).fill(creds.password);
+  await page.getByLabel(/e-?mail/i).fill(usuario.email);
+  await page.getByLabel(/senha/i).fill(creds.password);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL(/\/app(\/|$)/, { timeout: 20_000 });
 }
@@ -122,6 +122,7 @@ test.describe("a volta do consentimento do Google chega ao sistema", () => {
     expect(vinculo!.httpOnly).toBe(true);
 
     // A VOLTA, como o Google a faz: contexto novo, SEM sessão, só com o vínculo.
+    // dispensa-da-espera: o contexto só faz request de API (`anonimo.request.get`), nunca abre página.
     const anonimo = await page.context().browser()!.newContext();
     await anonimo.addCookies([{ ...vinculo!, sameSite: "Lax" }]);
     const volta = await anonimo.request.get(`${CALLBACK}?code=codigo-de-teste&state=${state}`, {

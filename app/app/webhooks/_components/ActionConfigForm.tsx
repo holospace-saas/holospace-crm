@@ -5,6 +5,8 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Input } from "@/components/ui/input";
+import { PreviaComValores } from "@/components/variaveis/PreviaComValores";
+import { SeletorDeVariavel, type AtalhoDeVariavel } from "@/components/variaveis/SeletorDeVariavel";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -21,8 +23,18 @@ import { usePipelines, usePipelineStages } from "@/hooks/webhooks/useWebhookSour
 import { useAgentsList } from "@/hooks/ai/useAgents";
 import { channelLabel, useChannelSessions } from "@/hooks/channels/useChannelSessions";
 import { useAssignableMembers, type AssignableMember } from "@/hooks/inbox/useAssignableMembers";
+import { useSectors } from "@/hooks/team/useSectors";
 import { useDefaultPipeline } from "@/hooks/pipelines/useDefaultPipeline";
+import {
+  CHAVE_DA_ESCOLHA,
+  ESCOLHA_PADRAO,
+  lerEscolhaNoEnvio,
+  type EscolhaNoEnvio,
+} from "@/lib/agenda/escolha-no-envio";
+import { EscolhaQuandoHaCompromisso } from "@/components/agenda/EscolhaQuandoHaCompromisso";
 import { camposDeDataDoNegocio, camposDoFunil } from "@/lib/leads/campos-do-funil";
+import { motivosDoFunil, opcoesDeMotivoDePerda } from "@/lib/leads/motivos-de-perda-do-funil";
+import { rotuloDoMotivoDePerda } from "@/lib/schemas/leads";
 import { apiClient } from "@/lib/api/client";
 import { useAuth } from "@/hooks/auth/AuthProvider";
 import {
@@ -32,6 +44,11 @@ import {
 import type { PlanoDeTarefas } from "@/lib/tarefas/plano";
 import { CaretDown, CaretUp, Pause, Play, X } from "@/lib/ui/icons";
 import { rotuloDoMembro } from "@/lib/users/rotulo-do-atendente";
+import {
+  CAMPOS_DE_ETIQUETA_GOOGLE_ADS,
+  ROTULOS_DE_ETIQUETA_GOOGLE_ADS,
+  type CampoDeEtiquetaGoogleAds,
+} from "@/lib/automation/etiquetas-google-ads";
 
 /**
  * #2041 — uma pessoa fixa (a forma de sempre, sem `modo`) ou um rodízio, em que
@@ -84,10 +101,30 @@ export const DESTINOS_DO_ATRIBUIR = ["responsavel_do_negocio", "dono_da_carteira
 export type DestinoDoAtribuir = (typeof DESTINOS_DO_ATRIBUIR)[number];
 
 export type ActionItem =
-  | { type: "create_or_move_lead"; config: { pipeline_id: string; stage_id: string } }
+  | {
+      type: "create_or_move_lead";
+      config: {
+        pipeline_id: string;
+        stage_id: string;
+        /**
+         * #4297 — o motivo da perda, exigido quando a etapa de destino é de
+         * perda (`is_lost`). O valor é o mesmo que o arrasto grava: canônico do
+         * produto ou um dos motivos cadastrados no funil. Ausente = regra que
+         * não passa por etapa de perda (ou regra antiga, que falha com o código
+         * real no recibo).
+         */
+        lost_reason?: string;
+      };
+    }
   | {
       type: "send_whatsapp_message";
-      config: { channel_session_id: string; template: string; media_url?: string | null };
+      config: {
+        channel_session_id: string;
+        template: string;
+        media_url?: string | null;
+        /** #3813 — o que o passo faz com quem tem horário marcado. Ausente = `adiar`. */
+        quando_ha_compromisso?: EscolhaNoEnvio;
+      };
     }
   // #2726 — o e-mail de saída: mesmo campo que a irmã de WhatsApp (`assunto`/
   // `corpo` no lugar do `template`), e `email_fixo` só preenche quando o
@@ -106,17 +143,27 @@ export type ActionItem =
     }
   | {
       type: "send_ai_message";
-      config: { agent_id: string; channel_session_id: string; instruction: string };
+      config: {
+        agent_id: string;
+        channel_session_id: string;
+        instruction: string;
+        /** #3813 — mesma escolha da irmã de WhatsApp. Ausente = `adiar`. */
+        quando_ha_compromisso?: EscolhaNoEnvio;
+      };
     }
   | {
       type: "add_tag";
+      config: { tags: string[]; destino?: "card" | "contato"; google_ads_fields?: CampoDeEtiquetaGoogleAds[] };
+    }
+  | {
+      type: "remove_tag";
       config: { tags: string[]; destino?: "card" | "contato" };
     }
   | { type: "assign_owner"; config: ConfigDoAtribuir }
   | { type: "call_webhook"; config: { url: string; secret?: string; secret_enc?: string; include_owner?: boolean } }
   | {
       type: "start_message_flow";
-      config: { flow_pointer_id: string; surface?: "followup" | "atendimento" };
+      config: { flow_pointer_id: string; surface?: "followup" | "atendimento"; replace_live_flow?: boolean };
     }
   // #1540 — o lembrete interno: mesmos campos do schema da API e do nó de fluxo.
   | {
@@ -124,7 +171,7 @@ export type ActionItem =
       config: {
         titulo: string;
         vence_em_dias: number;
-        atribuir_a: "dono_do_lead" | { usuario_id: string };
+        atribuir_a: "dono_do_lead" | "dono_da_carteira" | { usuario_id: string };
         prioridade: string;
       };
     }
@@ -140,7 +187,14 @@ export type ActionItem =
   // isso não existe campo de número, de endereço, de pessoa nem de canal: a
   // configuração guarda só o canal, e é o executor que lê o destino
   // cadastrado. Mesmos campos do schema da API.
-  | { type: "notify_team"; config: { canal: "whatsapp" } };
+  | { type: "notify_team"; config: { canal: "whatsapp" } }
+  // #3881 — a conversa vai para um SETOR. Mesmos campos do schema da API: o
+  // setor escolhido e a caixa (desligada por padrão) que autoriza a regra a
+  // reclassificar o que uma pessoa classificou à mão.
+  | { type: "define_sector"; config: { sector_id: string; sobrescrever_setor_manual?: boolean } }
+  // #5619 — arquiva a CONVERSA do contato. Config vazia de propósito: o alvo é
+  // a conversa do próprio evento, e o card do funil não é tocado.
+  | { type: "archive_conversation"; config: Record<string, never> };
 
 export function defaultActionConfig(type: ActionItem["type"]): ActionItem {
   switch (type) {
@@ -165,6 +219,7 @@ export function defaultActionConfig(type: ActionItem["type"]): ActionItem {
     case "send_ai_message":
       return { type, config: { agent_id: "", channel_session_id: "", instruction: "" } };
     case "add_tag":
+    case "remove_tag":
       return { type, config: { tags: [] } };
     case "assign_owner":
       return { type, config: { user_id: "" } };
@@ -191,6 +246,13 @@ export function defaultActionConfig(type: ActionItem["type"]): ActionItem {
     // por isso o `config` guarda apenas o canal (o schema exige o literal).
     case "notify_team":
       return { type, config: { canal: "whatsapp" } };
+    // #3881 — o setor nasce vazio: a lista é da INSTALAÇÃO (módulo `setores`) e
+    // quem escolhe é quem monta a regra. Sem escolha, a regra falha nomeada no
+    // disparo (`sector_id_ausente`) em vez de gravar qualquer coisa.
+    case "define_sector":
+      return { type, config: { sector_id: "" } };
+    case "archive_conversation":
+      return { type, config: {} };
   }
 }
 
@@ -199,10 +261,36 @@ interface FormProps<T> {
   onChange: (config: T) => void;
 }
 
+/**
+ * O CONFIG DO PASSO com a escolha nova — preservando o resto.
+ *
+ * #3813 — a escolha mora no `config` do PASSO que envia, e não no
+ * `trigger_config`: é de lá que `lerEscolhaNoEnvio` a lê no disparo
+ * (`send-whatsapp.ts:24`, `send-ai-message.ts:64`), e gravar no gatilho daria
+ * uma tela que o motor não obedece. Cada passo tem a sua — a mesma regra pode
+ * adiar o lembrete de cobrança e mandar o pós-atendimento na hora.
+ *
+ * `...config` é o que impede a escolha de apagar o número, a mensagem e a
+ * mídia que a pessoa acabou de preencher. `adiar` é o padrão declarado da
+ * leitura tolerante, então voltar para ele REMOVE a chave: a regra de antes
+ * desta entrega não a tem, e um payload sem ela é byte a byte o de sempre.
+ *
+ * (A lista de opções e o rádio vivem em
+ * `components/agenda/EscolhaQuandoHaCompromisso` — a MESMA tela serve ao
+ * follow-up do agente desde esta entrega.)
+ */
+function configComEscolha<T extends object>(config: T, escolha: EscolhaNoEnvio): T {
+  const { [CHAVE_DA_ESCOLHA]: _anterior, ...resto } = config as Record<string, unknown>;
+  return (
+    escolha === ESCOLHA_PADRAO ? resto : { ...resto, [CHAVE_DA_ESCOLHA]: escolha }
+  ) as T;
+}
+
+
 function CreateOrMoveLeadForm({
   config,
   onChange,
-}: FormProps<{ pipeline_id: string; stage_id: string }>) {
+}: FormProps<{ pipeline_id: string; stage_id: string; lost_reason?: string }>) {
   const t = useT();
   const { data: pipelinesRes, isLoading: pipelinesLoading } = usePipelines();
   const { data: boardRes, isLoading: stagesLoading } = usePipelineStages(
@@ -210,6 +298,18 @@ function CreateOrMoveLeadForm({
   );
   const pipelines = pipelinesRes?.data ?? [];
   const stages = boardRes?.data?.stages ?? [];
+  const funil = pipelines.find((p) => p.id === config.pipeline_id) ?? null;
+  /**
+   * #4297 — A ETAPA DE DESTINO FECHA O NEGÓCIO COMO PERDA?
+   *
+   * É a MESMA coluna que o #917 lê no servidor (`is_lost`), e a lista de
+   * motivos é a MESMA do arrasto (`opcoesDeMotivoDePerda` sobre os
+   * `settings.lost_reasons` do funil): canônicos do produto, ou os que o
+   * operador cadastrou em Configurações › Funis. Redigitar a lista aqui faria a
+   * regra oferecer um motivo que o banco recusa no clique.
+   */
+  const etapaDePerda = stages.find((s) => s.id === config.stage_id)?.is_lost === true;
+  const motivos = opcoesDeMotivoDePerda(motivosDoFunil(funil?.settings ?? null));
 
   return (
     <div className="grid gap-2 sm:grid-cols-2">
@@ -236,7 +336,16 @@ function CreateOrMoveLeadForm({
         <Label>{t("Etapa")}</Label>
         <Select
           value={config.stage_id}
-          onValueChange={(v) => onChange({ ...config, stage_id: v })}
+          onValueChange={(v) => {
+            if (stages.find((s) => s.id === v)?.is_lost !== true) {
+              // Sair da etapa de perda tira o motivo junto: guardar um motivo
+              // numa ação que não perde nada é dado morto, e ele voltaria a
+              // valer sozinho se alguém trocasse a etapa de novo.
+              onChange({ pipeline_id: config.pipeline_id, stage_id: v });
+              return;
+            }
+            onChange({ ...config, stage_id: v });
+          }}
           disabled={!config.pipeline_id || stagesLoading}
         >
           <SelectTrigger>
@@ -253,23 +362,70 @@ function CreateOrMoveLeadForm({
           </SelectContent>
         </Select>
       </div>
+      {etapaDePerda ? (
+        <div className="space-y-1 sm:col-span-2">
+          <Label htmlFor={`motivo-da-perda-${config.stage_id}`}>{t("Motivo da perda")}</Label>
+          <Select
+            value={config.lost_reason ?? ""}
+            onValueChange={(v) => onChange({ ...config, lost_reason: v })}
+          >
+            <SelectTrigger id={`motivo-da-perda-${config.stage_id}`}>
+              <SelectValue placeholder={t("Escolha o motivo da perda")} />
+            </SelectTrigger>
+            <SelectContent>
+              {motivos.map((opcao) => (
+                <SelectItem key={opcao.valor} value={opcao.valor}>
+                  {/* Motivo cadastrado pelo operador é DADO, não interface:
+                      aparece como ele escreveu, em qualquer idioma. O canônico
+                      é texto do produto e passa por t(), pelo mesmo rótulo do
+                      diálogo de perda (`rotuloDoMotivoDePerda`). */}
+                  {opcao.doFunil ? opcao.valor : t(rotuloDoMotivoDePerda(opcao.valor))}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">
+            {t("Esta etapa fecha o negócio como perdido: a automação precisa dizer por quê.")}
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-// O rótulo de cada variável é chave do dicionário e passa por t() onde vira botão: escrito cru, ele saía em
-// português em todo idioma. Só estas três: os campos do formulário que vêm junto são rótulos que a pessoa escreveu,
-// e dado não se traduz.
-const TEMPLATE_VARS = [
-  { token: "{{nome}}", label: "Nome" },
-  { token: "{{telefone}}", label: "Telefone" },
-  { token: "{{lead.title}}", label: "Título do lead" },
-];
+/**
+ * O que a automação oferece além do catálogo (#3687): o título do card e os
+ * campos que a organização criou no funil. Os campos NÃO entram no catálogo: a
+ * chave nasce em runtime, e o rótulo é texto que a pessoa escreveu — dado não se
+ * traduz.
+ *
+ * `{{lead.title}}` está aqui porque o catálogo só conhece o CURINGA `lead.*`, e
+ * curinga não é token: o seletor o mostra como dica, nunca como item de inserir
+ * (`{{lead.*}}` iria literal para o cliente). O título é o caminho que o botão
+ * antigo « Título do lead » inseria, e continua a um clique.
+ *
+ * As variáveis fechadas de CRM (`{{nome}}`, `{{telefone}}`…) não estão nesta
+ * lista: quem as oferece é `SeletorDeVariavel`, lendo o catálogo.
+ */
+function atalhosDaAutomacao(settings: unknown, t: ReturnType<typeof useT>): AtalhoDeVariavel[] {
+  return [
+    { chave: "lead.title", rotulo: t("Título do lead"), grupo: "campo-do-negocio" },
+    ...camposDoFunil(settings as Parameters<typeof camposDoFunil>[0]).map((f) => ({
+      chave: f.key,
+      rotulo: f.label,
+    })),
+  ];
+}
 
 function SendWhatsappForm({
   config,
   onChange,
-}: FormProps<{ channel_session_id: string; template: string; media_url?: string | null }>) {
+}: FormProps<{
+  channel_session_id: string;
+  template: string;
+  media_url?: string | null;
+  quando_ha_compromisso?: EscolhaNoEnvio;
+}>) {
   const t = useT();
   const { data: sessions } = useChannelSessions();
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -279,9 +435,7 @@ function SendWhatsappForm({
   // monta a mensagem clica em "Serviço" em vez de adivinhar o nome interno. O
   // token é só a chave — `renderTemplate` a resolve em `lead.custom_fields`.
   const pipeline = useDefaultPipeline(true);
-  const camposDoFormulario = camposDoFunil(pipeline.data?.pipeline.settings ?? null)
-    .filter((f) => !TEMPLATE_VARS.some((v) => v.token === `{{${f.key}}}`))
-    .map((f) => ({ token: `{{${f.key}}}`, label: f.label }));
+  const atalhos = atalhosDaAutomacao(pipeline.data?.pipeline.settings ?? null, t);
 
   const insertVar = (token: string) => {
     const el = textareaRef.current;
@@ -322,19 +476,9 @@ function SendWhatsappForm({
         ) : null}
       </div>
       <div className="space-y-1">
-        <Label>{t("Mensagem")}</Label>
-        <div className="flex flex-wrap gap-1">
-          {[...TEMPLATE_VARS.map((v) => ({ ...v, label: t(v.label) })), ...camposDoFormulario].map((v) => (
-            <Button
-              key={v.token}
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => insertVar(v.token)}
-            >
-              {v.label}
-            </Button>
-          ))}
+        <div className="flex items-center justify-between gap-2">
+          <Label>{t("Mensagem")}</Label>
+          <SeletorDeVariavel fonte="automacao" onInserir={insertVar} extras={atalhos} />
         </div>
         <Textarea
           ref={textareaRef}
@@ -343,6 +487,7 @@ function SendWhatsappForm({
           onChange={(e) => onChange({ ...config, template: e.target.value })}
           placeholder={t("Oi {{nome}}, tudo bem?")}
         />
+        <PreviaComValores texto={config.template} fonte="automacao" />
         <p className="text-xs text-muted-foreground">
           {/* NÃO cravar "7h e 22h": a janela passou a vir dos ajustes DO NÚMERO
               (Conexões), no fuso da sua organização, e quem a mudou lá veria a
@@ -363,6 +508,11 @@ function SendWhatsappForm({
           {t("Com uma imagem, um vídeo, um áudio ou um documento, a mensagem acima vira a legenda do arquivo (o áudio sai como mensagem de voz, sem legenda — o texto não vai junto). Em número oficial, fora da janela de 24h a mídia não sai — só um modelo aprovado.")}
         </p>
       </div>
+      {/* #3813 — a escolha da agenda DESTE passo. */}
+      <EscolhaQuandoHaCompromisso
+        escolha={lerEscolhaNoEnvio(config)}
+        onChange={(escolha) => onChange(configComEscolha(config, escolha))}
+      />
     </div>
   );
 }
@@ -401,9 +551,15 @@ function SendEmailForm({
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const { data: membros } = useAssignableMembers(true);
   const pipeline = useDefaultPipeline(true);
-  const camposDoFormulario = camposDoFunil(pipeline.data?.pipeline.settings ?? null)
-    .filter((f) => !TEMPLATE_VARS.some((v) => v.token === `{{${f.key}}}`))
-    .map((f) => ({ token: `{{${f.key}}}`, label: f.label }));
+  const atalhos: AtalhoDeVariavel[] = [
+    ...atalhosDaAutomacao(pipeline.data?.pipeline.settings ?? null, t),
+    // #2642 — a variável desta ação: o resumo do negócio montado no disparo
+    // (só dado de forma fixa + atalho para a ficha; doc 176 A). Fica só no
+    // e-mail de propósito: no WhatsApp da equipe o corpo É o resumo, sem
+    // modelo. `{{resumo}}` entra no contexto em `send-email.ts` e o resolvedor
+    // a lê de lá; não é variável de CRM, por isso não está no catálogo.
+    { chave: "resumo", rotulo: t("Resumo do negócio"), grupo: "acao" },
+  ];
 
   const insertVar = (token: string) => {
     const el = textareaRef.current;
@@ -491,27 +647,9 @@ function SendEmailForm({
         </div>
       ) : null}
       <div className="space-y-1">
-        <Label>{t("Corpo do e-mail")}</Label>
-        <div className="flex flex-wrap gap-1">
-          {[
-            ...TEMPLATE_VARS.map((v) => ({ ...v, label: t(v.label) })),
-            // #2642 — a variável desta ação: o resumo do negócio montado no
-            // disparo (só dado de forma fixa + atalho para a ficha; doc 176 A).
-            // Fica só no e-mail de propósito: no WhatsApp da equipe o corpo É
-            // o resumo, sem modelo.
-            { token: "{{resumo}}", label: t("Resumo do negócio") },
-            ...camposDoFormulario,
-          ].map((v) => (
-            <Button
-              key={v.token}
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => insertVar(v.token)}
-            >
-              {v.label}
-            </Button>
-          ))}
+        <div className="flex items-center justify-between gap-2">
+          <Label>{t("Corpo do e-mail")}</Label>
+          <SeletorDeVariavel fonte="automacao" onInserir={insertVar} extras={atalhos} />
         </div>
         <Textarea
           ref={textareaRef}
@@ -520,6 +658,7 @@ function SendEmailForm({
           onChange={(e) => onChange({ ...config, corpo: e.target.value })}
           placeholder={t("Oi {{nome}}, tudo bem?")}
         />
+        <PreviaComValores texto={config.corpo} fonte="automacao" />
       </div>
       <div className="space-y-1">
         <Label>{t("Formato do corpo")}</Label>
@@ -540,6 +679,12 @@ function SendEmailForm({
       </p>
       <p className="text-xs text-muted-foreground">
         {t('Para não depender do dado, ponha um texto de reserva: {{primeiro_nome|"aluno"}}.')}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {t("Para escrever uma data no formato do cliente, use {{campo|data}}.")}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {t("Para a linha sumir quando o campo estiver vazio, envolva-a: {{#campo}}rótulo {{campo}}{{/campo}}.")}
       </p>
       <p className="text-xs text-muted-foreground">
         {t(
@@ -569,7 +714,12 @@ function SendEmailForm({
 function SendAiMessageForm({
   config,
   onChange,
-}: FormProps<{ agent_id: string; channel_session_id: string; instruction: string }>) {
+}: FormProps<{
+  agent_id: string;
+  channel_session_id: string;
+  instruction: string;
+  quando_ha_compromisso?: EscolhaNoEnvio;
+}>) {
   const t = useT();
   const { data: agentes } = useAgentsList();
   const { data: sessions } = useChannelSessions();
@@ -637,6 +787,12 @@ function SendAiMessageForm({
           {t("O agente já sabe que é a PRIMEIRA mensagem, logo depois de a pessoa preencher o formulário, e recebe todos os campos que ela respondeu. Aqui você diz o que fazer com eles — quanto mais concreto, melhor a mensagem.")}
         </p>
       </div>
+
+      {/* #3813 — a mesma escolha da irmã de WhatsApp, no config DESTE passo. */}
+      <EscolhaQuandoHaCompromisso
+        escolha={lerEscolhaNoEnvio(config)}
+        onChange={(escolha) => onChange(configComEscolha(config, escolha))}
+      />
     </div>
   );
 }
@@ -653,14 +809,21 @@ function SendAiMessageForm({
 function AddTagForm({
   config,
   onChange,
-}: FormProps<{ tags: string[]; destino?: "card" | "contato" }>) {
+  tirar = false,
+}: FormProps<{ tags: string[]; destino?: "card" | "contato"; google_ads_fields?: CampoDeEtiquetaGoogleAds[] }> & {
+  /** `remove_tag`: a mesma tela, com as frases de quem TIRA a etiqueta. */
+  tirar?: boolean;
+}) {
   const t = useT();
   const [text, setText] = React.useState(config.tags.join(", "));
   return (
     <div className="space-y-2">
       <div className="space-y-1">
-        <Label>{t("Tags (separadas por vírgula)")}</Label>
+        <Label htmlFor={tirar ? "remove-tag-tags" : "add-tag-tags"}>
+          {tirar ? t("Tags para tirar (separadas por vírgula)") : t("Tags (separadas por vírgula)")}
+        </Label>
         <Input
+          id={tirar ? "remove-tag-tags" : "add-tag-tags"}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
@@ -675,8 +838,41 @@ function AddTagForm({
           placeholder={t("boas-vindas, novo-lead")}
         />
       </div>
+      {!tirar && (
+        <fieldset className="space-y-2 rounded-md border p-3">
+          <legend className="px-1 text-sm font-medium">{t("Etiquetas automáticas do Google Ads (opcional)")}</legend>
+          <p className="text-xs text-muted-foreground">
+            {t("Escolha os dados de origem que viram etiquetas. Só se aplica a negócios identificados como Google Ads; campos ausentes são ignorados.")}
+          </p>
+          <div className="flex flex-wrap gap-x-4 gap-y-2">
+            {CAMPOS_DE_ETIQUETA_GOOGLE_ADS.map((campo) => {
+              const selecionados = config.google_ads_fields ?? [];
+              const marcado = selecionados.includes(campo);
+              return (
+                <label key={campo} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={marcado}
+                    disabled={!marcado && config.tags.length + selecionados.length >= 10}
+                    onChange={(event) => onChange({
+                      ...config,
+                      google_ads_fields: event.target.checked
+                        ? [...selecionados, campo]
+                        : selecionados.filter((selecionado) => selecionado !== campo),
+                    })}
+                  />
+                  {t(ROTULOS_DE_ETIQUETA_GOOGLE_ADS[campo])}
+                </label>
+              );
+            })}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("Até dez etiquetas no total, com até 60 caracteres cada. O nome inclui o ID quando disponível; nomes longos usam só o ID ou são ignorados.")}
+          </p>
+        </fieldset>
+      )}
       <div className="space-y-1">
-        <Label>{t("Destino da etiqueta")}</Label>
+        <Label>{tirar ? t("De onde tirar") : t("Destino da etiqueta")}</Label>
         <Select
           value={config.destino ?? "card"}
           onValueChange={(v) => onChange({ ...config, destino: v as "card" | "contato" })}
@@ -685,13 +881,15 @@ function AddTagForm({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="card">{t("Card (comportamento atual)")}</SelectItem>
-            <SelectItem value="contato">{t("Contato do lead")}</SelectItem>
+            <SelectItem value="card">{tirar ? t("Do card") : t("Card (comportamento atual)")}</SelectItem>
+            <SelectItem value="contato">{tirar ? t("Do contato do lead") : t("Contato do lead")}</SelectItem>
           </SelectContent>
         </Select>
         {config.destino === "contato" && (
           <p className="text-xs text-muted-foreground">
-            {t("Sem contato vinculado, a etiqueta não é aplicada.")}
+            {tirar
+              ? t("Sem contato vinculado, nenhuma etiqueta é tirada.")
+              : t("Sem contato vinculado, a etiqueta não é aplicada.")}
           </p>
         )}
       </div>
@@ -1145,13 +1343,12 @@ function CreateTaskForm({
 }: FormProps<{
   titulo: string;
   vence_em_dias: number;
-  atribuir_a: "dono_do_lead" | { usuario_id: string };
+  atribuir_a: "dono_do_lead" | "dono_da_carteira" | { usuario_id: string };
   prioridade: string;
 }>) {
   const t = useT();
   const { data: members } = useAssignableMembers(true);
-  const atribuido =
-    typeof config.atribuir_a === "object" ? config.atribuir_a.usuario_id : "dono_do_lead";
+  const atribuido = typeof config.atribuir_a === "object" ? config.atribuir_a.usuario_id : config.atribuir_a;
   return (
     <div className="grid gap-2 sm:grid-cols-2">
       <div className="space-y-1 sm:col-span-2">
@@ -1191,7 +1388,10 @@ function CreateTaskForm({
         <Select
           value={atribuido}
           onValueChange={(v) =>
-            onChange({ ...config, atribuir_a: v === "dono_do_lead" ? "dono_do_lead" : { usuario_id: v } })
+            onChange({
+              ...config,
+              atribuir_a: v === "dono_do_lead" || v === "dono_da_carteira" ? v : { usuario_id: v },
+            })
           }
         >
           <SelectTrigger>
@@ -1199,6 +1399,7 @@ function CreateTaskForm({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="dono_do_lead">{t("Dono do negócio")}</SelectItem>
+            <SelectItem value="dono_da_carteira">{t("Dono da carteira do contato")}</SelectItem>
             {(members ?? []).map((m) => (
               <SelectItem key={m.user_id} value={m.user_id}>
                 {rotuloDoMembro(m, t)}
@@ -1294,7 +1495,7 @@ function CallWebhookForm({
 function StartMessageFlowForm({
   config,
   onChange,
-}: FormProps<{ flow_pointer_id: string; surface?: "followup" | "atendimento" }>) {
+}: FormProps<{ flow_pointer_id: string; surface?: "followup" | "atendimento"; replace_live_flow?: boolean }>) {
   const t = useT();
   const superficie: "followup" | "atendimento" =
     config.surface === "atendimento" ? "atendimento" : "followup";
@@ -1384,6 +1585,27 @@ function StartMessageFlowForm({
               "O roteiro de atendimento acontece na conversa: a automação abre o atendimento e a primeira pergunta sai quando o cliente responder.",
             )}
           </p>
+        ) : null}
+        {/* Trocar de fluxo só existe no follow-up: o roteiro de atendimento tem a
+            própria regra de um por contato. Um contato só anda em UM follow-up
+            por vez; desligado, a regra perde para o fluxo que chegou antes — e
+            quem acabou de pedir pode ficar sem a confirmação porque já estava
+            num fluxo de remarketing. */}
+        {!ehRoteiro ? (
+          <div className="mt-2 flex items-center justify-between gap-3 rounded-md border p-3">
+            <div className="space-y-0.5">
+              <Label>{t("Tirar o contato de outro fluxo")}</Label>
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  "Se o contato já estiver em outro fluxo, ele sai daquele e entra neste. Fluxo pausado por uma pessoa não é trocado.",
+                )}
+              </p>
+            </div>
+            <Switch
+              checked={config.replace_live_flow === true}
+              onCheckedChange={(v) => onChange({ ...config, replace_live_flow: v ? true : undefined })}
+            />
+          </div>
         ) : null}
       </div>
     </div>
@@ -1559,6 +1781,99 @@ function NotifyTeamForm() {
   );
 }
 
+/**
+ * `archive_conversation` (#5619) — o formulário que NÃO tem campo.
+ *
+ * A ação não escolhe destino, motivo nem texto: ela arquiva a conversa do
+ * contato do evento, pelo mesmo caminho do botão Arquivar. O texto existe para
+ * dizer o que muda (a conversa sai da Fila e de Todas) e o que NÃO muda (o
+ * card do funil), que foi o cuidado pedido na proposta original.
+ */
+function ArchiveConversationForm() {
+  const t = useT();
+  return (
+    <div className="space-y-1">
+      <Label>{t("Arquivar a conversa do cliente")}</Label>
+      <p className="text-xs text-muted-foreground">
+        {t(
+          "A conversa do contato vai para Arquivadas e sai da Fila e de Todas. A etapa do negócio não muda. Se o cliente escrever de novo, a conversa volta.",
+        )}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * `define_sector` (#3881) — a regra classifica a conversa num SETOR.
+ *
+ * A lista vem de `/api/v1/attendants/sectors` (o mesmo leitor da aba Equipe:
+ * uma pergunta, um dono). Módulo `setores` desligado ⇒ a rota responde 404 e a
+ * tela diz isso, em vez de oferecer uma escolha que não existe na instalação.
+ *
+ * A caixa de sobrescrita nasce DESMARCADA e o texto diz o que ela faz: sem ela,
+ * a regra só classifica conversa sem setor ou conversa que a própria automação
+ * classificou. É a precedência do trabalho manual, dita na tela de quem monta a
+ * regra — não escondida no executor.
+ */
+function DefineSectorForm({
+  config,
+  onChange,
+}: FormProps<{ sector_id: string; sobrescrever_setor_manual?: boolean }>) {
+  const t = useT();
+  const setores = useSectors();
+  const lista = setores.data?.data ?? [];
+
+  return (
+    <div className="space-y-2">
+      <div className="space-y-1">
+        <Label>{t("Setor da conversa")}</Label>
+        {setores.isError ? (
+          <p className="text-xs text-muted-foreground">
+            {t("Os setores de atendimento não estão disponíveis nesta instalação.")}
+          </p>
+        ) : (
+          <Select
+            value={config.sector_id || undefined}
+            onValueChange={(v) => onChange({ ...config, sector_id: v })}
+          >
+            <SelectTrigger>
+              <SelectValue placeholder={t("Escolha o setor")} />
+            </SelectTrigger>
+            <SelectContent>
+              {lista.map((setor) => (
+                <SelectItem key={setor.id} value={setor.id}>
+                  {setor.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        <p className="text-xs text-muted-foreground">
+          {t(
+            "A conversa passa a ser distribuída para quem atende este setor. Se ela já tiver dono, continua com ele.",
+          )}
+        </p>
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <Label>{t("Sobrescrever o setor escolhido por uma pessoa")}</Label>
+          <p className="text-xs text-muted-foreground">
+            {t(
+              "Desligado, a regra só classifica conversa sem setor ou que ela mesma classificou antes.",
+            )}
+          </p>
+        </div>
+        <Switch
+          checked={config.sobrescrever_setor_manual === true}
+          onCheckedChange={(v) =>
+            onChange({ ...config, sobrescrever_setor_manual: v ? true : undefined })
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
 export function ActionConfigForm({
   action,
   onChange,
@@ -1598,6 +1913,14 @@ export function ActionConfigForm({
     case "add_tag":
       return (
         <AddTagForm
+          config={action.config}
+          onChange={(config) => onChange({ type: action.type, config })}
+        />
+      );
+    case "remove_tag":
+      return (
+        <AddTagForm
+          tirar
           config={action.config}
           onChange={(config) => onChange({ type: action.type, config })}
         />
@@ -1646,5 +1969,14 @@ export function ActionConfigForm({
       );
     case "notify_team":
       return <NotifyTeamForm />;
+    case "define_sector":
+      return (
+        <DefineSectorForm
+          config={action.config}
+          onChange={(config) => onChange({ type: action.type, config })}
+        />
+      );
+    case "archive_conversation":
+      return <ArchiveConversationForm />;
   }
 }

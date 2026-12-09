@@ -165,8 +165,8 @@ async function row(f: Fixture, id: string) {
 }
 async function login(page: Page, f: Fixture) {
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(f.email);
-  await page.getByLabel(/senha|contraseña/i).fill(password);
+  await page.getByLabel(/e-?mail/i).fill(f.email);
+  await page.getByLabel(/senha/i).fill(password);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL(/\/app(?:\/|$)/, { timeout: 60_000 });
 }
@@ -359,6 +359,15 @@ async function deliveryReceiver() {
   const target = new URL(process.env.WAHA_API_BASE_URL!);
   expect(["127.0.0.1", "localhost"]).toContain(target.hostname);
   const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", target);
+    if (url.pathname === "/api/contacts/check-exists") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({
+        numberExists: true,
+        chatId: `${url.searchParams.get("phone")}@c.us`,
+      }));
+      return;
+    }
     if (ehVistoAzul(req.url)) {
       res.end("{}");
       return;

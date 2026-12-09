@@ -50,7 +50,7 @@ import type {
 } from '@/lib/escalacao/passagem';
 
 import type { ChannelAdapter } from '../channel-adapter';
-import { runBeforeSend, type TipoDeEnvio } from '../guardrails/before-send';
+import { runBeforeSend, type BeforeSendResult, type TipoDeEnvio } from '../guardrails/before-send';
 import type { LgpdInput } from '../guardrails/lgpd/legal-basis';
 import type { Logger } from '../obs/logger';
 
@@ -103,6 +103,12 @@ export interface AvisoDeEscalacaoOpts {
   log: Logger;
   lgpd?: LgpdInput;
   agentId?: string | null;
+  /**
+   * A frase própria do tenant (#3725) — `ai_agents.config.aviso_de_handoff`.
+   * `null`/ausente = o padrão do produto (`textoDoAviso`). Quem lê a config é o
+   * chamador do turno: esta função não faz consulta a mais para uma frase.
+   */
+  fraseConfigurada?: string | null;
   disclosureMode?: 'inject' | 'veto';
   sleep?: (ms: number) => Promise<void>;
   /**
@@ -119,6 +125,13 @@ export interface AvisoDeEscalacaoOpts {
    * caminho de resposta (#1984), e omitir o campo não pode abrir o disparo.
    */
   origem?: TipoDeEnvio;
+  /**
+   * Chamado UMA vez com o que a cadeia devolveu, vetado ou enviado (#636,
+   * recorte 3). É por aqui que o rastro do envio do turno enxerga o aviso: sem
+   * isto, o aviso passa pela cadeia e o rastro mostra o veto comercial sem o
+   * envio que veio depois. Observação pura — não muda o desfecho do aviso.
+   */
+  aoPassarPelaCadeia?: (chain: BeforeSendResult) => void;
 }
 
 /**
@@ -146,14 +159,14 @@ export async function avisarLeadDaEscalacao(
   }
   try {
     const { quem } = await expectativaDeAtendimento(pool, ids.tenantId, opts.now);
-    body = textoDoAviso(opts.motivo, quem, ids.leadId, idioma);
+    body = textoDoAviso(opts.motivo, quem, ids.leadId, idioma, opts.fraseConfigurada ?? null);
   } catch (err) {
     // `expectativaDeAtendimento` já tem rede própria; se ainda assim quebrar,
     // a frase conservadora (sem prazo) é a certa — nunca a ausência de frase.
     opts.log.warn('aviso de escalação: disponibilidade não lida, usando a frase conservadora', {
       error: err instanceof Error ? err.message.slice(0, 120) : 'erro desconhecido',
     });
-    body = textoDoAviso(opts.motivo, null, ids.leadId, idioma);
+    body = textoDoAviso(opts.motivo, null, ids.leadId, idioma, opts.fraseConfigurada ?? null);
   }
 
   try {
@@ -201,6 +214,7 @@ export async function avisarLeadDaEscalacao(
           body: finalBody,
         }),
     });
+    opts.aoPassarPelaCadeia?.(chain);
 
     if (chain.status === 'vetoed') {
       opts.log.info('aviso de escalação vetado pela cadeia — a passagem acontece assim mesmo', {

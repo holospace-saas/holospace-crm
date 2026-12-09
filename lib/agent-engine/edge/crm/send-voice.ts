@@ -26,6 +26,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { bodyHash, resolverChaveDoLedger, type Intent, type LedgerStore } from "./send-ledger";
+import { mimeDoCaminhoDeVoz } from "@/lib/ai/voz/formato";
 import { sintetizarVoz, type SintetizarVozInput } from "@/lib/ai/voz/sintetizar";
 import { custoDeVozCents } from "@/lib/agent-engine/edge/llm/pricing";
 import { logger } from "@/lib/logger";
@@ -61,13 +62,18 @@ export async function resolverCaminhoDeVoz(
   const hash = bodyHash(input.textoFalado);
   const resolucao = await resolverChaveDoLedger(input.store, intent, hash);
 
-  if (resolucao.kind === "already_sent" || resolucao.kind === "blocked") {
+  if (
+    resolucao.kind === "already_sent" ||
+    resolucao.kind === "blocked" ||
+    resolucao.kind === "failed_permanent"
+  ) {
     // O chamador (sendTurnMessage) decide o que fazer com isto — aqui só se
-    // recusa a pagar uma síntese para um envio que já terminou ou foi vetado.
+    // recusa a pagar uma síntese para um envio que já terminou, foi vetado ou
+    // que o canal já recusou em definitivo com este mesmo texto.
     throw new VozLedgerTerminalError(
       resolucao.kind,
       resolucao.key,
-      resolucao.kind === "already_sent" ? resolucao.crmMessageId : null,
+      resolucao.kind === "blocked" ? null : resolucao.crmMessageId,
     );
   }
 
@@ -75,7 +81,9 @@ export async function resolverCaminhoDeVoz(
   if (pathExistente) {
     return {
       mediaStoragePath: pathExistente,
-      mimeType: "audio/mpeg",
+      // O formato da tentativa anterior está no CAMINHO (`.ogg` = opus do canal
+      // oficial); `audio/mpeg` fixo mandaria a etiqueta errada no retry.
+      mimeType: mimeDoCaminhoDeVoz(pathExistente),
       caracteres: input.textoFalado.length,
       sintetizouAgora: false,
     };
@@ -178,7 +186,7 @@ export function registrarCustoDeVoz(params: {
 
 export class VozLedgerTerminalError extends Error {
   constructor(
-    public readonly kind: "already_sent" | "blocked",
+    public readonly kind: "already_sent" | "blocked" | "failed_permanent",
     public readonly key: string,
     public readonly crmMessageId: string | null,
   ) {

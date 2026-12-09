@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, rm, writeFile } from "node:fs/promises";
 
 import {
+  esperarARevelacaoNasCargas,
   expect as expectBase,
   test,
   type Browser,
@@ -63,8 +64,8 @@ let observacoesAtuais: ObservacoesBrowser | undefined;
 
 async function login(page: Page, email: string, senha: string): Promise<void> {
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(email);
-  await page.getByLabel(/senha|contraseña/i).fill(senha);
+  await page.getByLabel(/e-?mail/i).fill(email);
+  await page.getByLabel(/senha/i).fill(senha);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL(/\/app(?:\/|$)/, { timeout: 60_000 });
 }
@@ -165,6 +166,7 @@ async function paginaAutenticada(
   observacoes: ObservacoesBrowser,
 ): Promise<Page> {
   const contexto = await browser.newContext();
+  contexto.on("page", esperarARevelacaoNasCargas);
   contextosExtras.push(contexto);
   const page = await contexto.newPage();
   observarErros(page, rotulo, observacoes);

@@ -98,8 +98,8 @@ async function organizacaoDeTeste() {
 async function entrar(page: Page, email: string) {
   await page.context().clearCookies();
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(email);
-  await page.getByLabel(/senha|contraseña/i).fill(senha);
+  await page.getByLabel(/e-?mail/i).fill(email);
+  await page.getByLabel(/senha/i).fill(senha);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL(/\/app(?:\/|$)/, { timeout: 60_000 });
 }
@@ -273,7 +273,7 @@ test("ligar 'Clientes pela agenda' transforma quem tem horário marcado em clien
   await expect(fichaDeCliente).not.toContainText(diaDoHorario!);
   await evidencia(page, info, "6-ficha-cliente-desde");
 
-  await page.goto("/app/kanban");
+  await page.goto("/app/kanban?lista=1");
   // ⚠️ `toBeVisible` ANTES do texto, e não é redundância — medido nesta spec. A
   // página de Funis tem `loading.tsx`: o conteúdo chega por streaming dentro de
   // um `<div hidden>` e só depois substitui o esqueleto. `toContainText` não

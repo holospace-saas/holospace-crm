@@ -137,6 +137,11 @@ describe("sendTurnMessage — voz (Fase 6a)", () => {
     expect(payload.media_storage_path).toBe("org1/conv1/voz-agente-job1-1.mp3");
     expect(payload.media_mime).toBe("audio/mpeg");
     expect(ctx.aiVoiceDerivedText).toBe("Texto original 🎉");
+    // #5302 — a nota de voz CONTINUA saindo com `body`: o gate anti-robô do
+    // before-send (interlocutor-automatico), o lastro comercial (inbound-turn) e
+    // o RAG por conversa leem `messages.body` de saída. A repetição no balão é
+    // resolvida na tela (MessageBubble esconde o corpo com a transcrição pronta).
+    expect(payload.body).toBe("texto falado já limpo");
 
     // sintetizouAgora:true — a chamada ao ElevenLabs de fato aconteceu agora,
     // então o custo precisa entrar no orçamento. `jobId` incluso: achado na
@@ -144,6 +149,31 @@ describe("sendTurnMessage — voz (Fase 6a)", () => {
     expect(registrarCustoDeVozMock).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: "org1", jobId: "job1", caracteres: 20 }),
     );
+  });
+
+  it("canal oficial: o formato ogg_opus chega à síntese, e a mensagem sai como áudio com a etiqueta do opus", async () => {
+    resolverCaminhoDeVozMock.mockResolvedValue({
+      mediaStoragePath: "org1/conv1/voz-agente-job1-1.ogg",
+      mimeType: "audio/ogg;codecs=opus",
+      caracteres: 20,
+      sintetizouAgora: true,
+    });
+    sendMessageHandlerMock.mockResolvedValue({ id: "msg1", status: "sent" });
+    const upload = vi.fn(async () => "org1/conv1/voz-agente-job1-1.ogg");
+
+    await sendTurnMessage(dbComJob(), cfg, {
+      ...baseInput,
+      voz: { textoOriginal: "Hola", apiKey: "sk", voiceId: "v1", formato: "ogg_opus", upload },
+    });
+
+    expect(resolverCaminhoDeVozMock).toHaveBeenCalledWith(
+      expect.objectContaining({ voz: { apiKey: "sk", voiceId: "v1", modelId: undefined, formato: "ogg_opus" } }),
+    );
+    const [, , payload] = sendMessageHandlerMock.mock.calls[0]!;
+    // `type: "audio"` é o que os adapters do canal oficial transformam em nota
+    // de voz (`voiceNote: true` / `voice: true`).
+    expect(payload.type).toBe("audio");
+    expect(payload.media_mime).toBe("audio/ogg;codecs=opus");
   });
 
   it("retry que REUSOU o path (sintetizouAgora:false): NÃO registra custo de novo", async () => {

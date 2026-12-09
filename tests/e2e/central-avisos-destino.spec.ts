@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
-import { test, expect, type Page, type TestInfo } from "./helpers/test";
+import { esperarARevelacaoNasCargas, test, expect, type Page, type TestInfo } from "./helpers/test";
 import { credenciaisSupabaseDeTeste } from "../../scripts/lib/env-de-teste";
 import { trocarIdiomaPelaTela } from "./helpers/idioma";
+import { abrirGruposDaCentral } from "./helpers/central-de-avisos";
 const credentials = credenciaisSupabaseDeTeste();
 const db = createClient(credentials.url, credentials.serviceRole, { auth: { persistSession: false } });
 const password = `Local-${randomUUID()}!`;
@@ -19,14 +20,17 @@ async function insert(table: string, value: Record<string, unknown>) {
 async function login(page: Page, role: string) {
   const user = users.find(u => u.role === role)!;
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(user.email);
-  await page.getByLabel(/senha|contraseña/i).fill(password);
+  await page.getByLabel(/e-?mail/i).fill(user.email);
+  await page.getByLabel(/senha/i).fill(password);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL(/\/app(?:\/|$)/, { timeout: 60_000 });
 }
 const row = (page: Page, title: string) => page.getByTestId("inbox-item").filter({ hasText: title });
+// #5351: "Conversa própria", "Negócio própria" e "Contato para conferir" são do
+// mesmo negócio e viram um grupo, fechado a cada carga — toda carga abre os grupos.
 async function central(page: Page) {
   await page.goto("/app/ai/inbox");
+  await abrirGruposDaCentral(page);
   await expect(row(page, "Conversa própria")).toBeVisible();
 }
 async function evidence(page: Page, info: TestInfo, name: string) {
@@ -106,33 +110,33 @@ test("agent abre contexto, volta ainda aberto, resolve e reabre; RLS e menu ocul
   await expect(page.getByText("Mensagem de contexto da Central", { exact: true }).first()).toBeVisible();
   await page.reload();
   await expect(page.getByText("Mensagem de contexto da Central", { exact: true }).first()).toBeVisible();
-  await page.goBack();
+  await page.goBack(); await abrirGruposDaCentral(page);
   await expect(row(page, "Conversa própria")).toBeVisible(); expect(patches).toHaveLength(0);
   await row(page, "Conversa própria").getByRole("button", { name: "Marcar resolvido" }).click();
   await expect(row(page, "Conversa própria")).toHaveCount(0);
-  await page.getByRole("tab", { name: "Resolvidos", exact: true }).click();
+  await page.getByRole("tab", { name: "Resolvidos", exact: true }).click(); await abrirGruposDaCentral(page);
   await expect(row(page, "Conversa própria").getByRole("link")).toBeVisible();
   await row(page, "Conversa própria").getByRole("button", { name: "Reabrir" }).click();
   await expect(row(page, "Conversa própria")).toHaveCount(0);
-  await page.getByRole("tab", { name: /^Abertos/ }).click();
+  await page.getByRole("tab", { name: /^Abertos/ }).click(); await abrirGruposDaCentral(page);
   await expect(row(page, "Conversa própria")).toBeVisible(); expect(patches).toHaveLength(2);
   await row(page, "Contato para conferir").getByRole("link", { name: "Ver contato" }).click();
   await expect(page).toHaveURL(new RegExp(`/app/contacts/${contacts[0]}`));
   await expect(page.getByText("Cliente Avisos 0", { exact: true }).first()).toBeVisible();
-  await page.goBack(); await expect(row(page, "Contato para conferir")).toBeVisible();
+  await page.goBack(); await abrirGruposDaCentral(page); await expect(row(page, "Contato para conferir")).toBeVisible();
   await row(page, "Negócio própria").getByRole("link", { name: "Abrir negócio" }).click();
   await expect(page).toHaveURL(new RegExp(`/app/pipelines/[^?]+\\?lead=${leads[0]}`));
   await expect(page.getByRole("dialog").getByText("Negócio Avisos 0", { exact: true }).first()).toBeVisible();
-  await page.goBack(); await expect(row(page, "Negócio própria")).toBeVisible();
+  await page.goBack(); await abrirGruposDaCentral(page); await expect(row(page, "Negócio própria")).toBeVisible();
   // Mudança de política vem do banco, sem implementar cópia no catálogo.
   const changed = await db.from("organizations").update({ settings: { visibility_mode: "own" } }).eq("id", orgs[0]); if (changed.error) throw changed.error;
-  await page.reload();
+  await page.reload(); await abrirGruposDaCentral(page);
   for (const prefix of ["Conversa", "Negócio"]) {
     await expect(row(page, `${prefix} própria`).getByRole("link")).toBeVisible();
     for (const suffix of ["sem responsável", "outro atendente", "outra organização"]) await expect(row(page, `${prefix} ${suffix}`).getByRole("link")).toHaveCount(0);
   }
   // Pela tela: o idioma viaja no cache curto da autorização (#3696), e quem invalida é o `trocarIdioma`.
-  await trocarIdiomaPelaTela(page, "es");
+  await trocarIdiomaPelaTela(page, "es"); await abrirGruposDaCentral(page);
   await expect(row(page, "Conversa própria").getByRole("link", { name: "Abrir conversación" })).toBeVisible();
   await expect(row(page, "Referência removida")).toContainText("Este contexto no está disponible para ti");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -192,6 +196,7 @@ test("devolver ao automático recusa colega e respeita o CAS real do banco", asy
   // all permite enxergar o colega; isso não concede o direito de liberar o dono.
   expect((await db.from("organizations").update({ settings: { visibility_mode: "all" } }).eq("id", org)).error).toBeNull();
   const contexto = await browser.newContext();
+  contexto.on("page", esperarARevelacaoNasCargas);
   try {
     await preparar();
     const conflito = await db.rpc("fn_conversation_assign", {
@@ -204,10 +209,13 @@ test("devolver ao automático recusa colega e respeita o CAS real do banco", asy
 
     await login(page, "agent");
     await page.goto(`/app/inbox/${conversa}`);
+    // O idioma do agent fica gravado entre os testes deste arquivo (o da Central troca para es).
+    // Fixar aqui tira a dependência da ordem e faz a tela provar a recusa traduzida (#3436).
+    await trocarIdiomaPelaTela(page, "es");
     const resposta = page.waitForResponse(r => r.url().endsWith(`/conversations/${conversa}/reactivate-bot`) && r.request().method() === "POST");
     await page.getByTestId("devolver-ao-automatico").click();
     expect((await resposta).status()).toBe(403);
-    await expect(page.getByText("Esta conversa é de outro atendente. Peça a um gerente ou assuma a conversa.")).toBeVisible();
+    await expect(page.getByText("Esta conversación es de otro atendente. Pídele a un gerente o asume la conversación.")).toBeVisible();
     expect(await estado()).toMatchObject({ assigned_to_user_id: colega.id, bot_silenced_until: "infinity" });
     await page.screenshot({ path: `${evidencia}/devolucao-colega-recusada.png`, fullPage: true });
 
