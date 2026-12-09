@@ -22,13 +22,15 @@
  *
  * ⚠️ **Isto vale para a COBRANÇA REPETIDA, que é o que este cron faz — e deixou
  * de valer para o produto inteiro** (migration 0292). O WhatsApp da equipe
- * passou a ser avisado na ABERTURA do caso, uma vez, por opt-in de quem
+ * passou a ser avisado na ABERTURA do caso e na resposta do cliente ao pedido
+ * da equipe (migration 9240), nunca em repetição por tempo, por opt-in de quem
  * administra (`config_aviso_de_caso`, tela `/app/ai/cases/avisos`). Decisão do
  * dono do produto: quem toca uma empresa não fica com o CRM aberto o dia todo,
  * fica com o WhatsApp aberto.
  *
  * Os dois NÃO se sobrepõem, e é por isso que este cron continua só na Central:
- * o aviso no WhatsApp sai uma vez, na abertura; a insistência sobre o caso que
+ * o aviso no WhatsApp sai na abertura e, desde a migration 9240, uma vez por
+ * resposta do cliente ao que a equipe perguntou; a insistência sobre o caso que
  * ninguém abriu é daqui, tem teto de três e mora no sino. Mandar a cobrança
  * repetida por mensagem gastaria o número da organização três vezes por caso
  * esquecido — e o `followup_attempts` que segura o teto não protege um canal
@@ -104,8 +106,8 @@ const LIMITE_DA_VARREDURA = 200;
 
 function comoFaz(horas: number): string {
   const dias = Math.floor(horas / 24);
-  if (dias >= 1) return dias === 1 ? "hace un día" : `hace ${dias} días`;
-  return `hace ${Math.max(1, Math.round(horas))} horas`;
+  if (dias >= 1) return dias === 1 ? "há um dia" : `há ${dias} dias`;
+  return `há ${Math.max(1, Math.round(horas))} horas`;
 }
 
 /**
@@ -118,9 +120,10 @@ function comoFaz(horas: number): string {
  * O "há" é uma chave com lacuna (`há {tempo}`), e não um pedaço solto, porque
  * a ordem é da língua: o inglês põe o marcador depois ("3 days ago").
  *
- * O braço dos CASOS usa `comoFaz` com o texto fixo em espanhol (03/11/2026,
- * fork Holospace, instalação de um só idioma) em vez de `esperaEmPalavras` —
- * não precisa do dicionário porque não há outro idioma para escolher aqui.
+ * ⚠️ O braço dos CASOS continua usando `comoFaz` e continua saindo em português
+ * para toda organização. É dívida ANTERIOR a esta onda e está declarada, não
+ * consertada de carona: mudar o título daquele aviso mexeria num texto que
+ * `central-avisos-*` já observa, e o lugar de decidir isso é o PR daquele braço.
  */
 function esperaEmPalavras(horas: number, t: (texto: string) => string): string {
   const dias = Math.floor(horas / 24);
@@ -183,13 +186,13 @@ async function handle(req: NextRequest): Promise<Response> {
       // `warn` e não `critical`: há um cliente esperando, mas nada quebrou. O
       // vermelho é para o que está fora do ar — usá-lo aqui o desvaloriza.
       severity: "warn",
-      title: `Un caso espera una decisión ${comoFaz(horas)}`,
+      title: `Um atendimento espera decisão ${comoFaz(horas)}`,
       body:
-        `"${caso.title}" está esperando que alguien del equipo actúe desde que se abrió, ` +
-        `y el cliente sigue del otro lado. Abrí el caso y decidí qué hacer — concluir, ` +
-        `pedir información al cliente o pasarlo a una persona.` +
+        `"${caso.title}" está aguardando alguém da equipe desde que foi aberto, ` +
+        `e o cliente continua do outro lado. Abra o caso e diga o que fazer — concluir, ` +
+        `pedir informação ao cliente ou passar para uma pessoa.` +
         (tentativa >= caso.teto
-          ? " Este es el último aviso automático sobre él."
+          ? " Este é o último aviso automático sobre ele."
           : ""),
       ref_kind: "agent_case",
       ref_id: caso.id,

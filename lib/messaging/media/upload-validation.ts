@@ -28,6 +28,9 @@ export function isMediaPathInOrganization(path: string, orgId: string): boolean 
 export function isMediaPathOwnedBy(path: string, orgId: string, conversationId: string): boolean {
   const prefixo = `${orgId}/${conversationId}/`;
   if (!path.startsWith(prefixo)) return false;
+  // #5034: o SDK cola o path na URL de assinatura, e a URL normaliza `%2e%2e` em `..`. A régua da
+  // organização já recusa `%`, `?`, `#`, controle e espaço final — o que passa aqui é o que se assina.
+  if (!isMediaPathInOrganization(path, orgId)) return false;
   // O prefixo sozinho não prova posse: `{org}/{conv}/../../{outra}/x` começa certo e,
   // se o Storage resolver o `..`, aponta para o arquivo de outra conversa ou organização.
   // Só segmento de nome comum depois do prefixo — nada de `..`, `.`, vazio ou barra invertida.
@@ -47,7 +50,12 @@ export function isLeadAttachmentPathOwnedBy(path: string, orgId: string, leadId:
   return isMediaPathOwnedBy(path, orgId, `leads/${leadId}`);
 }
 
-const DOCUMENT_MIMES = new Set([
+/**
+ * A allowlist de documentos do upload outbound — exportada porque o bucket do
+ * material da empresa (#4129) promete a MESMA lista, e um teste de invariante
+ * precisa comparar as duas sem uma terceira cópia.
+ */
+export const DOCUMENT_MIMES = new Set([
   "application/pdf",
   "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -58,7 +66,33 @@ const DOCUMENT_MIMES = new Set([
   "text/plain",
   "text/csv",
   "application/zip",
+  "application/xml",
+  "text/xml",
 ]);
+
+/**
+ * Alguns navegadores entregam um `File` de imagem com `type` vazio ou genérico,
+ * apesar de o nome preservar uma extensão conhecida. Não é seguro aceitar uma
+ * extensão qualquer: só recuperamos os formatos de imagem que o envio já
+ * conhece, e mantemos o MIME declarado quando ele é específico.
+ */
+const MIME_DE_IMAGEM_PELA_EXTENSAO: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+
+export function mimeParaUpload(mimeDeclarado: string, nomeDoArquivo: string): string {
+  const base = mimeDeclarado.split(";")[0]!.trim().toLowerCase();
+  // MIME específico volta como veio, com os parâmetros: a nota de voz do
+  // Firefox depende do `codecs=opus` (ver voice-transcode.ts).
+  if (base && base !== "application/octet-stream") return mimeDeclarado;
+
+  const extensao = nomeDoArquivo.trim().split(".").at(-1)?.toLowerCase() ?? "";
+  return MIME_DE_IMAGEM_PELA_EXTENSAO[extensao] ?? (base || "application/octet-stream");
+}
 
 /**
  * Classe de mídia a partir do MIME — o MESMO corte que a validação do upload

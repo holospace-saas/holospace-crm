@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
 
-import { validateOutboundMedia } from "@/lib/messaging/media/upload-validation";
+import { mimeParaUpload, validateOutboundMedia } from "@/lib/messaging/media/upload-validation";
 
 describe("validateOutboundMedia", () => {
+  it("recupera o MIME de imagens conhecidas quando o navegador omite o tipo", () => {
+    expect(mimeParaUpload("", "foto.JPG")).toBe("image/jpeg");
+    expect(mimeParaUpload("application/octet-stream", "print.png")).toBe("image/png");
+    expect(mimeParaUpload("", "banner.webp")).toBe("image/webp");
+    expect(mimeParaUpload("", "animacao.gif")).toBe("image/gif");
+  });
+
+  it("não adivinha MIME de extensão desconhecida nem troca um MIME específico", () => {
+    expect(mimeParaUpload("", "foto.heic")).toBe("application/octet-stream");
+    expect(mimeParaUpload("image/jpeg", "foto.png")).toBe("image/jpeg");
+    expect(mimeParaUpload("audio/ogg;codecs=opus", "nota.ogg")).toBe("audio/ogg;codecs=opus");
+  });
+
   it("classifica mimes suportados no kind certo", () => {
     expect(validateOutboundMedia("image/jpeg", 1000)).toEqual({ ok: true, kind: "image" });
     expect(validateOutboundMedia("image/webp", 1000)).toEqual({ ok: true, kind: "image" });
@@ -11,6 +24,8 @@ describe("validateOutboundMedia", () => {
     expect(validateOutboundMedia("audio/webm", 1000)).toEqual({ ok: true, kind: "audio" });
     expect(validateOutboundMedia("application/pdf", 1000)).toEqual({ ok: true, kind: "document" });
     expect(validateOutboundMedia("text/csv", 1000)).toEqual({ ok: true, kind: "document" });
+    expect(validateOutboundMedia("application/xml", 1000)).toEqual({ ok: true, kind: "document" });
+    expect(validateOutboundMedia("text/xml", 1000)).toEqual({ ok: true, kind: "document" });
   });
   it("rejeita mime não suportado", () => {
     const r = validateOutboundMedia("application/x-msdownload", 1000);
