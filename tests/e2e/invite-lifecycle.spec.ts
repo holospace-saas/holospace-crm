@@ -209,8 +209,8 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
       .toBe(true);
     // Vamos direto ao accept_url (fluxo real do link do email).
     await page.goto(tokenPath(acceptUrl));
-    await expect(page.getByRole("heading", { name: /Ace(i|p)tar (convite|invitaci[oó]n)/i })).toBeVisible();
-    await page.getByRole("button", { name: /Ace(i|p)tar (convite|invitaci[oó]n)/i }).click();
+    await expect(page.getByRole("heading", { name: /Aceitar convite/i })).toBeVisible();
+    await page.getByRole("button", { name: /Aceitar convite/i }).click();
     await page.waitForURL(/\/app\/inbox/);
 
     // depois do aceite: membership agent criada
@@ -261,11 +261,11 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
     await login(page, inv.invitee_email); // já é membro → cai no /app
     // 1º aceite (reaplica)
     await page.goto(`/team/accept-invite/${token}`);
-    await page.getByRole("button", { name: /Ace(i|p)tar (convite|invitaci[oó]n)/i }).click();
+    await page.getByRole("button", { name: /Aceitar convite/i }).click();
     await page.waitForURL(/\/app\/inbox/);
     // 2º aceite do MESMO token
     await page.goto(`/team/accept-invite/${token}`);
-    await page.getByRole("button", { name: /Ace(i|p)tar (convite|invitaci[oó]n)/i }).click();
+    await page.getByRole("button", { name: /Aceitar convite/i }).click();
     await page.waitForURL(/\/app\/inbox/);
     // sem duplicar membership
     expect(await membershipCount()).toBe(1);
@@ -291,7 +291,7 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
       exp: Math.floor(Date.now() / 1000) - 60, // 1min no passado
     });
     await page.goto(`/team/accept-invite/${expired}`);
-    await expect(page.getByRole("heading", { name: /inválida o vencida/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /inválido ou expirado/i })).toBeVisible();
   });
 
   test("7. token adulterado (HMAC quebrado) → inválido", async ({ page }) => {
@@ -305,7 +305,7 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
     // vira a assinatura: troca o último char por outro
     const flipped = valid.slice(0, -1) + (valid.slice(-1) === "A" ? "B" : "A");
     await page.goto(`/team/accept-invite/${flipped}`);
-    await expect(page.getByRole("heading", { name: /inválida o vencida/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /inválido ou expirado/i })).toBeVisible();
   });
 
   test("8. email não corresponde: logado com outra conta → mismatch", async ({ page }) => {
@@ -319,7 +319,7 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
     // mas logamos como o AGENT do seed base (email diferente)
     await login(page, base.users.agent!.email);
     await page.goto(`/team/accept-invite/${valid}`);
-    await expect(page.getByRole("heading", { name: /no coincide/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /não corresponde/i })).toBeVisible();
   });
 
   test("9. não autenticado → CTA de login, não o formulário de aceite", async ({ page }) => {
@@ -331,8 +331,8 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
       exp: Math.floor(Date.now() / 1000) + 3600,
     });
     await page.goto(`/team/accept-invite/${valid}`);
-    await expect(page.getByRole("heading", { name: /Te invitaron/i })).toBeVisible();
-    await expect(page.getByRole("link", { name: "¿Ya tienes cuenta? Iniciar sesión", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /Você foi convidado/i })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Já tenho conta? Entrar", exact: true })).toBeVisible();
   });
 
   /**
@@ -358,17 +358,17 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
     });
 
     await page.goto(`/team/accept-invite/${valid}`);
-    await page.getByRole("link", { name: "Crear mi cuenta", exact: true }).click();
+    await page.getByRole("link", { name: "Criar minha conta", exact: true }).click();
 
     // O token viaja: é ele que faz a conta nova nascer amarrada a este convite
     // em vez de ganhar uma organização própria.
     await expect(page).toHaveURL(new RegExp(`/signup\\?invite=${encodeURIComponent(valid)}`));
     await page.getByRole("link", { name: "Entrar", exact: true }).click();
     await expect(page).toHaveURL(`/login?next=${encodeURIComponent(`/team/accept-invite/${valid}`)}`);
-    await expect(page.getByLabel("Correo")).toHaveValue(inv.invitee_email);
-    await page.getByRole("link", { name: "Crear cuenta", exact: true }).click();
+    await expect(page.getByLabel("Email")).toHaveValue(inv.invitee_email);
+    await page.getByRole("link", { name: "Criar conta", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/signup\\?invite=${encodeURIComponent(valid)}`));
-    await expect(page.getByLabel("Correo")).toHaveValue(inv.invitee_email);
+    await expect(page.getByLabel("Email")).toHaveValue(inv.invitee_email);
   });
 
   test("11. o signup com convite não pede empresa, e trava o e-mail", async ({ page }) => {
@@ -384,8 +384,8 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
     });
 
     await page.goto(`/signup?invite=${encodeURIComponent(valid)}`);
-    await expect(page.getByLabel("Nombre de la empresa")).toHaveCount(0);
-    const email = page.getByLabel("Correo");
+    await expect(page.getByLabel("Nome da empresa")).toHaveCount(0);
+    const email = page.getByLabel("Email");
     await expect(email).toHaveValue(inv.invitee_email);
     await expect(email).toHaveAttribute("readonly", /.*/);
   });
@@ -403,9 +403,9 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
     // `.first()`: o Next monta um `<div role="alert" id="__next-route-announcer__">`
     // vazio em toda navegação de cliente, então `getByRole("alert")` sozinho casa
     // DOIS elementos e o strict mode reprova — sobre uma tela que está correta.
-    await expect(page.getByRole("alert").first()).toContainText(/venció|ya no es válida/i);
+    await expect(page.getByRole("alert").first()).toContainText(/expirou|não é mais válido/i);
     // E cai no signup COMUM só depois do aviso — nunca em silêncio.
-    await expect(page.getByLabel("Nombre de la empresa")).toBeVisible();
+    await expect(page.getByLabel("Nome da empresa")).toBeVisible();
   });
 
   /**
@@ -523,7 +523,7 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
       )
       .toBe(true);
     await ip.goto(new URL(linkAntes).pathname);
-    await ip.getByRole("button", { name: /Ace(i|p)tar (convite|invitaci[oó]n)/i }).click();
+    await ip.getByRole("button", { name: /Aceitar convite/i }).click();
 
     // ⚠️ ALERTA, não HEADING — e a diferença não é de estilo, é de QUEM recusa.
     //
@@ -545,7 +545,7 @@ test.describe("ciclo de vida do convite (ponta a ponta + adversarial)", () => {
     await expect(
       ip.locator('p[role="alert"]'),
       "a tela não disse nada ao convidado: o aceite foi recusado em silêncio",
-    ).toContainText(/revocó|caducó|no se pudo/i);
+    ).toContainText(/revogado|vencido|não foi possível/i);
 
     // E o outro lado, que é o que o caso existe para provar: NÃO entrou.
     // Sem isto, um alerta visível junto com um aceite bem-sucedido passaria.
@@ -597,29 +597,29 @@ test("convite novo: alternar cadastro/login, confirmar no Mailpit e entrar só n
     const adulterado = `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`;
     // Query de e-mail não tem autoridade, assinatura adulterada não preenche.
     await page.goto(`/login?next=${encodeURIComponent(`/team/accept-invite/${adulterado}`)}&email=${encodeURIComponent(email)}`);
-    await expect(page.getByLabel("Correo")).toHaveValue("");
+    await expect(page.getByLabel("Email")).toHaveValue("");
 
     await page.goto(`/team/accept-invite/${token}`);
-    await page.getByRole("link", { name: "Crear mi cuenta", exact: true }).click();
+    await page.getByRole("link", { name: "Criar minha conta", exact: true }).click();
     await expect(page).toHaveURL((url) => url.pathname === "/signup" && url.searchParams.get("invite") === token);
-    await expect(page.getByLabel("Nombre de la empresa")).toHaveCount(0);
-    await expect(page.getByLabel("Correo")).toHaveValue(email);
+    await expect(page.getByLabel("Nome da empresa")).toHaveCount(0);
+    await expect(page.getByLabel("Email")).toHaveValue(email);
     fs.mkdirSync("evidence/lote-bugfixes-01a178b3", { recursive: true });
     await page.screenshot({ path: "evidence/lote-bugfixes-01a178b3/convite-01-cadastro.png" });
     await page.getByRole("link", { name: "Entrar", exact: true }).click();
     // O e-mail é igual nas duas telas; só seu valor não espera a navegação.
     await expect(page).toHaveURL((url) => url.pathname === "/login" && url.searchParams.get("next") === `/team/accept-invite/${token}`);
-    await expect(page.getByLabel("Correo")).toHaveValue(email);
+    await expect(page.getByLabel("Email")).toHaveValue(email);
     expect(new URL(page.url()).searchParams.get("next") === `/team/accept-invite/${token}`).toBe(true);
     await page.screenshot({ path: "evidence/lote-bugfixes-01a178b3/convite-02-login-preenchido.png" });
-    await page.getByRole("link", { name: "Crear cuenta", exact: true }).click();
+    await page.getByRole("link", { name: "Criar conta", exact: true }).click();
     await expect(page).toHaveURL((url) => url.pathname === "/signup" && url.searchParams.get("invite") === token);
     expect(new URL(page.url()).searchParams.get("invite") === token).toBe(true);
-    await page.getByLabel("Tu nombre").fill("Pessoa convidada sintética");
-    await page.getByLabel("Contraseña", { exact: true }).fill(senha);
-    await page.getByLabel("Confirmar contraseña").fill(senha);
-    await page.getByRole("button", { name: "Crear cuenta", exact: true }).click();
-    await expect(page.getByText("Confirma tu correo")).toBeVisible();
+    await page.getByLabel("Seu nome").fill("Pessoa convidada sintética");
+    await page.getByLabel("Senha", { exact: true }).fill(senha);
+    await page.getByLabel("Confirmar senha").fill(senha);
+    await page.getByRole("button", { name: "Criar conta", exact: true }).click();
+    await expect(page.getByText("Confirme seu e-mail")).toBeVisible();
     await page.screenshot({ path: "evidence/lote-bugfixes-01a178b3/convite-03-confirmar-email.png" });
 
     const html = await waitForEmail(email, "Confirme seu e-mail");

@@ -89,7 +89,8 @@ test.describe("Configurações › Aparência", () => {
     }
     // O menu de fábrica: superfície (`bg-card`) e fonte Atkinson.
     const fundoDoMenu = await estiloDe(page, '[data-casca-lugar="lateral"]', "background-color");
-    expect(fundoDoMenu).toBe("rgb(255, 255, 255)");
+    // Fork Holospace: a superfície do tema claro é o crema da marca (#fffbf2), não branco puro.
+    expect(fundoDoMenu).toBe("rgb(255, 251, 242)");
     expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/atkinson/i);
   });
 

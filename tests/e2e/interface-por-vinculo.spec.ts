@@ -11,8 +11,8 @@ const password = `Local-${randomUUID()}!`;
 const evidence = "evidence/comunidade-360";
 async function login(page: Page, email: string) {
   await page.goto("/login");
-  await page.getByLabel(/e-?mail|correo/i).fill(email);
-  await page.getByLabel(/senha|contraseña/i).fill(password);
+  await page.getByLabel(/e-?mail/i).fill(email);
+  await page.getByLabel(/senha/i).fill(password);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL(/\/app\//, { timeout: 60_000 });
 }
@@ -155,7 +155,7 @@ test("interface por membro atualiza ao vivo, preserva formulário e convite apli
     expect(link).toContain("/team/accept-invite/");
     await login(guest, emails[3]!);
     await guest.goto(link);
-    await guest.getByRole("button", { name: /acept/i }).click();
+    await guest.getByRole("button", { name: /aceitar/i }).click();
     await guest.waitForURL("**/app/tasks");
     await expect(nav(guest).getByRole("link", { name: "Inbox", exact: true })).toHaveCount(0);
     await expect(nav(guest).getByRole("link", { name: "Tarefas", exact: true })).toBeVisible();
