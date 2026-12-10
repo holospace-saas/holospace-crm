@@ -240,6 +240,10 @@ jobs:
             suffix=-${{ matrix.arch }},onlatest=true
           tags: |
             type=ref,event=branch
+            # Holospace: una etiqueta POR COMMIT de main (sha-<7>-amd64), para que el
+            # publicador (platform-ops publicar.sh holospace-crm) baje en el servidor
+            # exactamente el commit que publica, sin compilar en la Mac ni subir la imagen.
+            type=sha,prefix=sha-,format=short,enable=${{ github.ref_type == 'branch' && github.ref_name == 'main' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             # `enable={{is_default_branch}}` NÃO basta: o metadata-action o

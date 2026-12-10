@@ -1,1 +1,7 @@
-Publicaciones a grupos: log en el instante en que entra un OK/NO a un grupo (`publicaciones.respuesta_recibida`: chat, mensaje, qué se entendió, si venía citado), log de cada revisión de aprobación (`publicaciones.revision_de_aprobacion`) y de la aprobación (`publicaciones.aprobada`).
+---
+impacto: nada_mudou
+secao: adicionado
+titulo: Publicações a grupos: logs de cada aprovação recebida
+---
+
+Novos logs: `publicaciones.respuesta_recibida` no instante em que um OK/NÃO entra num grupo (grupo, mensagem, o que foi entendido, se veio citado), `publicaciones.revision_de_aprobacion` a cada revisão do worker e `publicaciones.aprobada` quando a publicação é aprovada.
