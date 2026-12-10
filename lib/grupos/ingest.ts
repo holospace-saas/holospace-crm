@@ -23,6 +23,7 @@ import { marcarConversaComMensagem } from "@/lib/channels/marcar-conversa";
 import { grupoLiberaIa } from "@/lib/grupos/ia-no-grupo";
 import { rotularParticipantes } from "@/lib/grupos/rotulos-de-participantes";
 import { logger } from "@/lib/logger";
+import { interpretarRespuesta } from "@/lib/publicaciones/aprobacion";
 import { CHAVE_DAS_MENCOES, textoComMencoesResolvidas } from "@/lib/messaging/mencoes-de-grupo";
 import { remetenteDeGrupoSchema, type RemetenteDeGrupo } from "@/lib/messaging/remetente-de-grupo";
 import { previaDaMensagem } from "@/lib/messaging/previa-da-mensagem";
@@ -235,6 +236,20 @@ export async function gravarMensagemDeGrupo(
     },
   });
   if (resultado.status === "duplicada") return "duplicada";
+  // Registro de cada OK/NO que entra a un grupo ligado: la prueba, en el instante en que llega,
+  // de que el CRM lo recibió (y cómo lo entendió), antes de que alguna publicación lo use.
+  const entendida = interpretarRespuesta(e.body);
+  if (entendida !== "otra") {
+    logger.info("publicaciones.respuesta_recibida", {
+      organization_id: e.organizationId,
+      grupo: grupo.subject,
+      grupo_chat_id: e.groupChatId,
+      mensaje_id: resultado.messageId,
+      direccion: e.direction,
+      entendida,
+      citada: Boolean(citadaId),
+    });
+  }
   if (e.direction === "inbound")
     await db.reabrirSeFechada(e.organizationId, conversationId, resultado.messageId ?? undefined, e.sentAt);
 
