@@ -17,6 +17,7 @@ import { audit } from "@/lib/audit";
 import { autorizaCron } from "@/lib/auth/cron-auth";
 import { recursoOcioso } from "@/lib/cron/piso-ocioso";
 import { logger } from "@/lib/logger";
+import { idsDeOrgsParadas } from "@/lib/organizacao/operante";
 import { crearEfectos } from "@/lib/publicaciones/efectos";
 import { rodarPublicaciones } from "@/lib/publicaciones/ejecucion";
 import { crearRepo } from "@/lib/publicaciones/repo-supabase";
@@ -43,7 +44,14 @@ async function handle(req: NextRequest): Promise<Response> {
   let resultado;
   try {
     const admin = createAdminClient();
-    resultado = await rodarPublicaciones(crearRepo(admin), crearEfectos(admin), new Date());
+    // Organización suspendida, redactada o archivada no publica: se la saca antes de preparar nada.
+    const paradas = new Set(await idsDeOrgsParadas(admin));
+    const repo = crearRepo(admin);
+    const operantes: typeof repo = {
+      ...repo,
+      orgsConFuncion: async () => (await repo.orgsConFuncion()).filter((id) => !paradas.has(id)),
+    };
+    resultado = await rodarPublicaciones(operantes, crearEfectos(admin), new Date());
   } catch (err) {
     logger.error("[publicaciones-worker] pasada falló", { requestId, error: err instanceof Error ? err.message : String(err) });
     return fail("internal_error", "Failed to run publications round.", 500, { requestId });
