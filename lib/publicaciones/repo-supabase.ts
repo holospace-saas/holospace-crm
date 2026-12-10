@@ -99,7 +99,39 @@ export function crearRepo(db: SupabaseClient): Repo {
             .limit(1)
             .maybeSingle();
           revisar(e, "conversacion_del_aprobador");
-          aprobador = { contactId: aprobadorDeLaOrg.contact_id, conversationId: (conv as { id: string } | null)?.id ?? null };
+          let conversationId = (conv as { id: string } | null)?.id ?? null;
+          // Quien aprueba puede no haber escrito nunca a este número: su chat se abre acá, para que
+          // la vista previa tenga a dónde ir.
+          if (!conversationId) {
+            const nueva = await db
+              .from("conversations")
+              .insert({
+                organization_id: organizationId,
+                contact_id: aprobadorDeLaOrg.contact_id,
+                channel_session_id: d.channel_session_id,
+                channel: "whatsapp",
+                status: "open",
+                is_group: false,
+                service_started_at: new Date().toISOString(),
+              })
+              .select("id")
+              .single();
+            if (nueva.error && (nueva.error as { code?: string }).code !== "23505") revisar(nueva.error, "conversacion_del_aprobador_nueva");
+            conversationId = (nueva.data as { id: string } | null)?.id ?? null;
+            if (!conversationId) {
+              const { data: ya } = await db
+                .from("conversations")
+                .select("id")
+                .eq("organization_id", organizationId)
+                .eq("contact_id", aprobadorDeLaOrg.contact_id)
+                .eq("channel_session_id", d.channel_session_id)
+                .eq("is_group", false)
+                .limit(1)
+                .maybeSingle();
+              conversationId = (ya as { id: string } | null)?.id ?? null;
+            }
+          }
+          aprobador = { contactId: aprobadorDeLaOrg.contact_id, conversationId };
         }
         // La grade del grupo es DERIVADA: un horario por cada horario de cada campaña que lo alcanza.
         const horarios: SlotDeDestino[] = [];

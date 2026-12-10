@@ -18,6 +18,8 @@ type Tipo = "price_list_general" | "picks_list" | "product_n";
 type Formato = "text" | "image" | "reel";
 
 type Horario = { weekday: number; local_time: string; product_index: number | null };
+type VistaDeCampana = { disponible: true; texto: string; pieza: { nombre: string; mime: string; bytes: number } | null } | { disponible: false; motivo: string };
+
 type Campana = {
   id: string;
   name: string;
@@ -257,7 +259,7 @@ function Hoy({ corridas, destinos, onCambio }: { corridas: Corrida[]; destinos: 
               <Badge variant={c.state === "failed" ? "warning" : "neutral"}>{nombreDelEstado(t, c.state)}</Badge>
             </div>
             <div className="text-sm text-muted-foreground">{grupo.map((x) => `${nombreDelGrupo(x.destination_id)} (${nombreDelEstado(t, x.state)})`).join(" · ")}</div>
-            {c.content?.texto && <pre className="whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{c.content.texto}</pre>}
+            {c.content?.texto && <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{c.content.texto}</pre>}
             {c.content?.formato && c.content.formato !== "text" && <div className="text-sm text-muted-foreground">{c.content.formato === "image" ? t("Imagem") : t("Vídeo")} · {(c.content.arquivos ?? []).length}</div>}
             {pendientes.length > 0 && (
               <div className="flex gap-2">
@@ -277,6 +279,7 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
   const [b, setB] = useState<Borrador | null>(null);
   const [listas, setListas] = useState<Lista[]>([]);
   const [listasFalla, setListasFalla] = useState(false);
+  const [ver, setVer] = useState<{ id: string; nombre: string; cargando: boolean; datos: VistaDeCampana | null } | null>(null);
   const fuente = b?.source_id;
 
   useEffect(() => {
@@ -322,6 +325,24 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
       toast.error(t("Não foi possível salvar."));
     }
   }
+  async function verContenido(c: Campana) {
+    if (ver?.id === c.id) {
+      setVer(null);
+      return;
+    }
+    setVer({ id: c.id, nombre: c.name, cargando: true, datos: null });
+    try {
+      const datos = await api<VistaDeCampana>(`/api/v1/publicaciones/campanas/${c.id}/vista-previa`);
+      setVer({ id: c.id, nombre: c.name, cargando: false, datos });
+    } catch {
+      setVer({ id: c.id, nombre: c.name, cargando: false, datos: { disponible: false, motivo: "sitio_no_responde" } });
+    }
+  }
+  async function quitar(c: Campana) {
+    if (!window.confirm(t("Excluir esta campanha? Os grupos não mudam e o que já foi publicado fica como está."))) return;
+    await eliminar(c);
+    setVer(null);
+  }
   const set = (c: Partial<Borrador>) => setB((x) => (x ? { ...x, ...c } : x));
 
   return (
@@ -336,13 +357,28 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
             <div className="flex items-center justify-between gap-2"><b>{c.name}</b><Badge variant={c.paused ? "warning" : "success"}>{c.paused ? t("Em pausa") : t("Ativa")}</Badge></div>
             <div className="text-sm text-muted-foreground">{nombreDelTipo(t, c.content_type)} · {nombreDelFormato(t, c.format)}</div>
             <div className="text-sm text-muted-foreground">{[...new Set(c.slots.map((s) => hhmm(s.local_time)))].join(", ")} · {c.targets.length} {c.targets.length === 1 ? t("grupo") : t("grupos")}</div>
-            <div className="flex gap-2 pt-1">
+            <div className="flex flex-wrap gap-2 pt-1">
               <Button size="sm" variant="outline" onClick={() => setB(aBorrador(c))}>{t("Editar")}</Button>
+              <Button size="sm" variant="outline" onClick={() => void verContenido(c)}>{t("Ver conteúdo")}</Button>
               <Button size="sm" variant="ghost" onClick={() => void pausar(c)}>{c.paused ? t("Retomar") : t("Pausar")}</Button>
+              <Button size="sm" variant="ghost" onClick={() => void quitar(c)}>{t("Excluir")}</Button>
             </div>
           </Card>
         ))}
       </div>
+      {ver && (
+        <Card className="space-y-2 p-4">
+          <div className="font-medium">{t("O que publicaria hoje")} · {ver.nombre}</div>
+          {ver.cargando && <p className="text-sm text-muted-foreground">{t("Trazendo do site…")}</p>}
+          {ver.datos && !ver.datos.disponible && <p className="text-sm text-destructive">{t("O site não tem este conteúdo agora.")} ({ver.datos.motivo})</p>}
+          {ver.datos?.disponible && (
+            <>
+              {ver.datos.pieza && <p className="text-sm text-muted-foreground">{t("Peça")}: {ver.datos.pieza.nombre} · {ver.datos.pieza.mime}</p>}
+              <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{ver.datos.texto}</pre>
+            </>
+          )}
+        </Card>
+      )}
       {b && (
         <Card className="space-y-5 p-5">
           <div className="text-lg font-semibold">{b.id ? t("Editar campanha") : t("Nova campanha")}</div>

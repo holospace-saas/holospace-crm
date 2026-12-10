@@ -18,7 +18,7 @@ import { loadChannelKnobs, loadPacingState, recordSend } from "@/lib/agent-engin
 import type { HandlerCtx } from "@/lib/api/handlers/types";
 import { beginServiceAtOrigin } from "@/lib/atendimento/origem";
 import { canalTemRiscoDeBanimento } from "@/lib/channels/capabilities";
-import { assertUrlDeMidiaSegura } from "@/lib/messaging/media/url-de-midia-externa";
+import { asegurarDireccionDelSitio } from "./guarda";
 import { subirMidiaDaConversa } from "@/lib/messaging/media/upload-da-conversa";
 import type { SendMessageInput } from "@/lib/schemas";
 
@@ -37,7 +37,7 @@ function idDeterministico(texto: string): string {
 }
 
 async function bajarPieza(url: string, esperados: number): Promise<Buffer> {
-  await assertUrlDeMidiaSegura(url);
+  await asegurarDireccionDelSitio(url);
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT_PIEZA_MS);
   try {
@@ -58,6 +58,8 @@ function encabezadoDeVistaPrevia(d: DestinoActivo, c: CorridaFila): string {
   return [
     `VISTA PREVIA para "${d.name}" a las ${hora}.`,
     "Para publicarla, respondé OK citando este mensaje. Para cancelarla, respondé NO. Si no respondés antes de la hora, no se publica.",
+    "",
+    "────────────",
     "",
   ].join("\n");
 }

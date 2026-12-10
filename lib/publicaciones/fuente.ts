@@ -11,7 +11,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 
 import { byteaToBuffer, decryptKey } from "@/lib/crypto/aes_gcm";
-import { assertUrlDeMidiaSegura } from "@/lib/messaging/media/url-de-midia-externa";
+import { asegurarDireccionDelSitio } from "./guarda";
 
 
 const TIMEOUT_MS = 15_000;
@@ -89,7 +89,7 @@ export async function leerFuente(db: SupabaseClient, organizationId: string, sou
 async function pedirJson(f: FuenteConectada, ruta: string, fetcher: Fetcher): Promise<unknown> {
   const url = `${f.baseUrl}/wp-json/wc-whatsapp-builder/v1/publicaciones/${ruta}`;
   try {
-    await assertUrlDeMidiaSegura(url);
+    await asegurarDireccionDelSitio(url);
   } catch {
     throw new FuenteError("sitio_no_responde", "dirección no permitida");
   }

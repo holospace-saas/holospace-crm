@@ -15,8 +15,11 @@ import { z } from "zod";
 export const TIPOS_DE_CONTEUDO = ["price_list_general", "picks_list", "product_n"] as const;
 export const FORMATOS = ["text", "image", "reel"] as const;
 
-/** Limite do WhatsApp para o corpo de uma mensagem de texto. */
-export const LIMITE_DE_TEXTO = 4096;
+/**
+ * Límite del cuerpo de un mensaje de texto. WhatsApp admite hasta 65.536 caracteres; las listas de
+ * precios reales de Póke llegan a 8.300 (Importados), así que 4.096 las rechazaba.
+ */
+export const LIMITE_DE_TEXTO = 60_000;
 /** Limite da legenda de uma imagem ou vídeo. */
 export const LIMITE_DE_LEGENDA = 1024;
 

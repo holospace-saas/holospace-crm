@@ -9,7 +9,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { audit } from "@/lib/audit";
 import { bufToBytea, encryptKey } from "@/lib/crypto/aes_gcm";
+import { criarIngestDeGrupoDb } from "@/lib/grupos/ingest";
 
+import { armarTexto } from "./contenido";
+import { FuenteError, leerFuente, resolverCelda } from "./fuente";
 import type { CampanaEntrada, DestinoCambio, DestinoNuevo, FuenteNueva } from "./schemas";
 
 export type CodigoDeErro =
@@ -128,7 +131,7 @@ export async function listarDestinos(db: SupabaseClient, organizationId: string)
 export async function crearDestino(db: SupabaseClient, ctx: Contexto, entrada: DestinoNuevo) {
   const { data: grupo, error: erroGrupo } = await db
     .from("channel_session_groups")
-    .select("id, channel_session_id, enabled")
+    .select("id, channel_session_id, enabled, group_chat_id, subject, contact_id, conversation_id")
     .eq("organization_id", ctx.organizationId)
     .eq("id", entrada.group_id)
     .maybeSingle();
@@ -136,6 +139,8 @@ export async function crearDestino(db: SupabaseClient, ctx: Contexto, entrada: D
   if (!grupo) throw new PublicacionError("grupo_nao_encontrado");
   // Só se publica num grupo que a organização já ligou em Conexões › Grupos.
   if (!grupo.enabled) throw new PublicacionError("grupo_desligado");
+  // La conversación del grupo nace con el primer mensaje que llega; publicar no puede esperar a eso.
+  if (!grupo.conversation_id) await asegurarConversacionDelGrupo(db, ctx.organizationId, grupo);
 
   const { data, error } = await db
     .from("publication_destinations")
@@ -160,6 +165,17 @@ export async function crearDestino(db: SupabaseClient, ctx: Contexto, entrada: D
     metadata: { group_id: data.group_id, daily_cap: data.daily_cap },
   });
   return data;
+}
+
+async function asegurarConversacionDelGrupo(
+  db: SupabaseClient,
+  organizationId: string,
+  g: { id: string; channel_session_id: string; group_chat_id: string; subject: string | null; contact_id: string | null },
+) {
+  const ingest = criarIngestDeGrupoDb(db);
+  const contactId = g.contact_id ?? (await ingest.criarContatoDoGrupo(organizationId, g.group_chat_id, g.subject));
+  const conversationId = await ingest.criarConversaDoGrupo(organizationId, g.channel_session_id, contactId, g.group_chat_id, new Date().toISOString());
+  await ingest.vincular(organizationId, g.id, contactId, conversationId);
 }
 
 async function conferirFuente(db: SupabaseClient, organizationId: string, sourceId: string) {
@@ -471,4 +487,40 @@ export async function listarGruposDisponibles(db: SupabaseClient, organizationId
   if (destinos.error) falhou(destinos.error);
   const usados = new Set((destinos.data ?? []).map((d: { group_id: string }) => d.group_id));
   return (grupos.data ?? []).filter((g: { id: string }) => !usados.has(g.id));
+}
+
+/**
+ * Lo que publicaría hoy una campaña, traído del sitio en este momento: el texto ya armado con su
+ * encabezado y pie, y la pieza (imagen o reel) si el formato la pide. Solo lee: no crea corridas
+ * ni manda nada. Si el sitio no tiene el contenido, devuelve el motivo en vez de inventarlo.
+ */
+export async function vistaPreviaDeCampana(db: SupabaseClient, organizationId: string, campanaId: string) {
+  const { data: c, error } = await db
+    .from("publication_campaigns")
+    .select("id, source_id, content_type, format, header_text, footer_text")
+    .eq("organization_id", organizationId)
+    .eq("id", campanaId)
+    .maybeSingle();
+  if (error) falhou(error);
+  if (!c) throw new PublicacionError("campana_nao_encontrada");
+  const [slot, target] = await Promise.all([
+    db.from("publication_campaign_slots").select("product_index").eq("organization_id", organizationId).eq("campaign_id", campanaId).order("weekday").order("local_time").limit(1).maybeSingle(),
+    db.from("publication_campaign_targets").select("list_ref").eq("organization_id", organizationId).eq("campaign_id", campanaId).order("position").limit(1).maybeSingle(),
+  ]);
+  try {
+    if (!c.source_id) throw new FuenteError("fuente_no_encontrada");
+    const fuente = await leerFuente(db, organizationId, c.source_id);
+    const r = await resolverCelda(
+      { content_type: c.content_type, product_index: slot.data?.product_index ?? null, list_ref: target.data?.list_ref ?? null, format: c.format },
+      fuente,
+    );
+    return {
+      disponible: true as const,
+      texto: armarTexto(c.format, c.header_text, r.texto, c.footer_text),
+      pieza: r.pieza ? { nombre: r.pieza.nombre, mime: r.pieza.mime, bytes: r.pieza.bytes } : null,
+    };
+  } catch (e) {
+    if (e instanceof FuenteError) return { disponible: false as const, motivo: e.message };
+    throw e;
+  }
 }
