@@ -66,6 +66,10 @@ export const slotSchema = z
     if ((s.content_type === "product_n") !== (s.product_index !== null)) {
       ctx.addIssue({ code: "custom", path: ["product_index"], message: "Producto N exige el número y los otros tipos no lo llevan." });
     }
+    if (s.content_type === "price_list_general") {
+      if (s.format !== "text") ctx.addIssue({ code: "custom", path: ["format"], message: "La lista de precios solo sale como texto." });
+      if (!s.list_ref) ctx.addIssue({ code: "custom", path: ["list_ref"], message: "Indicá qué lista usa esta celda." });
+    }
   });
 
 /** La grade completa de un destino: reemplaza la anterior. Un horario no se repite en el mismo día. */
