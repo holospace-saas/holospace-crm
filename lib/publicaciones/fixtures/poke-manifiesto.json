@@ -1,0 +1,36 @@
+{
+    "version": 1,
+    "generado_en": "2026-12-10T02:36:10+00:00",
+    "listas": [
+        {
+            "ref": "127633",
+            "nombre": "Promocion Cafe",
+            "tipo": "retail"
+        },
+        {
+            "ref": "3310",
+            "nombre": "Promocion Importados",
+            "tipo": "retail"
+        },
+        {
+            "ref": "4270",
+            "nombre": "Promocion Mayorista Exclusivo",
+            "tipo": "wholesale"
+        },
+        {
+            "ref": "4413",
+            "nombre": "Promocion Mayorista Publico",
+            "tipo": "wholesale_publico"
+        },
+        {
+            "ref": "3312",
+            "nombre": "Promocion Nacionales",
+            "tipo": "retail"
+        }
+    ],
+    "semana": {
+        "estado": "sin_piezas",
+        "productos": [],
+        "archivos": []
+    }
+}
