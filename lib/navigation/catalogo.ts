@@ -839,6 +839,14 @@ export const NAV_CATALOG = [
     healthDot: true,
   },
   {
+    href: "/app/publicaciones",
+    label: "Publicações",
+    description: "Promoções programadas para grupos de WhatsApp, com aprovação pelo WhatsApp antes de sair.",
+    icon: "Megaphone",
+    group: "canais",
+    minRole: "manager",
+  },
+  {
     // Módulo opcional (ADR-0002, #4227): a porta só existe depois que o dono da
     // instalação instala `amigo` em `/admin/modulos`. Mesmo filtro de cadências.
     href: "/app/integrations/amigo",

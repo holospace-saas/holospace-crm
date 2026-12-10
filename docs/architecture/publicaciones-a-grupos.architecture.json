@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Publicações em grupos — preparo, aprovação e envio",
+    "subtitle": "Código e testes unitários prontos; prova em banco real e no WhatsApp pendente",
+    "output": "publicaciones-a-grupos.html",
+    "quality_profile": "standard"
+  },
+  "lanes": [
+    {
+      "id": "sitio",
+      "label": "Fonte de conteúdo"
+    },
+    {
+      "id": "empresa",
+      "label": "Empresa"
+    },
+    {
+      "id": "motor",
+      "label": "Execução"
+    },
+    {
+      "id": "whatsapp",
+      "label": "WhatsApp"
+    }
+  ],
+  "mainPath": [
+    "tela",
+    "grade",
+    "worker",
+    "preparo",
+    "previa",
+    "aprovacao",
+    "envio",
+    "grupo"
+  ],
+  "nodes": [
+    {
+      "id": "fonte",
+      "lane": "sitio",
+      "col": 0,
+      "type": "service",
+      "label": "Site (WordPress): manifesto e listas com preço, só leitura, chave cifrada"
+    },
+    {
+      "id": "tela",
+      "lane": "empresa",
+      "col": 0,
+      "type": "service",
+      "label": "/app/publicaciones: função, grupos, grade, aprovadores, histórico"
+    },
+    {
+      "id": "grade",
+      "lane": "empresa",
+      "col": 1,
+      "type": "service",
+      "label": "publication_destinations + publication_slots + publication_approvers (RLS por organização)"
+    },
+    {
+      "id": "worker",
+      "lane": "motor",
+      "col": 2,
+      "type": "service",
+      "label": "cron publicaciones-worker, minuto a minuto, piso ocioso sem organização ligada"
+    },
+    {
+      "id": "preparo",
+      "lane": "motor",
+      "col": 3,
+      "type": "service",
+      "label": "Preparo: resolve a célula na fonte e guarda a foto do conteúdo em publication_runs"
+    },
+    {
+      "id": "previa",
+      "lane": "whatsapp",
+      "col": 4,
+      "type": "service",
+      "label": "Prévia ao aprovador via cadeia de envio (beginServiceAtOrigin)"
+    },
+    {
+      "id": "aprovacao",
+      "lane": "whatsapp",
+      "col": 5,
+      "type": "service",
+      "label": "Resposta ok/não citando a prévia, ou botão na tela"
+    },
+    {
+      "id": "envio",
+      "lane": "motor",
+      "col": 6,
+      "type": "service",
+      "label": "Envio: teto diário (inclui manuais), janela horária, ritmo do número, CAS de estado"
+    },
+    {
+      "id": "grupo",
+      "lane": "whatsapp",
+      "col": 7,
+      "type": "service",
+      "label": "Mensagem no grupo (metadata.source=publicaciones)"
+    },
+    {
+      "id": "auditoria",
+      "lane": "motor",
+      "col": 8,
+      "type": "service",
+      "label": "api_audit_log: ações publicaciones.* e cron.publicaciones_worker só com efeito"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e0",
+      "from": "tela",
+      "to": "grade",
+      "label": "grava grade e aprovadores"
+    },
+    {
+      "id": "e1",
+      "from": "grade",
+      "to": "worker",
+      "label": "corridas do dia por horário"
+    },
+    {
+      "id": "e2",
+      "from": "fonte",
+      "to": "preparo",
+      "label": "lista ou peça do dia"
+    },
+    {
+      "id": "e3",
+      "from": "worker",
+      "to": "preparo",
+      "label": "45 min antes"
+    },
+    {
+      "id": "e4",
+      "from": "preparo",
+      "to": "previa",
+      "label": "awaiting_approval"
+    },
+    {
+      "id": "e5",
+      "from": "previa",
+      "to": "aprovacao",
+      "label": "aprovador responde"
+    },
+    {
+      "id": "e6",
+      "from": "aprovacao",
+      "to": "envio",
+      "label": "approved"
+    },
+    {
+      "id": "e7",
+      "from": "envio",
+      "to": "grupo",
+      "label": "sent / failed"
+    },
+    {
+      "id": "e8",
+      "from": "envio",
+      "to": "tela",
+      "label": "histórico e estado"
+    },
+    {
+      "id": "e9",
+      "from": "tela",
+      "to": "aprovacao",
+      "label": "aprovar ou rejeitar pela tela"
+    },
+    {
+      "id": "e10",
+      "from": "worker",
+      "to": "auditoria",
+      "label": "só quando houve efeito"
+    }
+  ]
+}

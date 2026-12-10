@@ -370,3 +370,16 @@ export async function resolverCorrida(db: SupabaseClient, ctx: Contexto, corrida
   });
   return data[0];
 }
+
+
+/** Grupos encendidos en Conexiones › Grupos que todavía no son destino de publicaciones. */
+export async function listarGruposDisponibles(db: SupabaseClient, organizationId: string) {
+  const [grupos, destinos] = await Promise.all([
+    db.from("channel_session_groups").select("id, subject, group_chat_id, channel_session_id").eq("organization_id", organizationId).eq("enabled", true).order("subject"),
+    db.from("publication_destinations").select("group_id").eq("organization_id", organizationId),
+  ]);
+  if (grupos.error) falhou(grupos.error);
+  if (destinos.error) falhou(destinos.error);
+  const usados = new Set((destinos.data ?? []).map((d: { group_id: string }) => d.group_id));
+  return (grupos.data ?? []).filter((g: { id: string }) => !usados.has(g.id));
+}
