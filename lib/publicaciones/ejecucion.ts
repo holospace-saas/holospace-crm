@@ -1,0 +1,274 @@
+/**
+ * EL CICLO DE UNA PUBLICACIÓN: preparar → pedir aprobación → leer la respuesta → enviar.
+ *
+ * Una pasada (`rodarPublicaciones`) la dispara el cron cada minuto. Todo es idempotente: la
+ * corrida nace una sola vez por (slot, fecha local), y cada cambio de estado es un
+ * compare-and-set (`cambiarEstado` con los estados de origen permitidos), de modo que dos
+ * pasadas simultáneas no publican dos veces.
+ *
+ * El acceso a datos (`Repo`) y los efectos hacia afuera (`Efectos`: leer el sitio, subir
+ * archivos, enviar, pedir permiso de ritmo) se inyectan. Así la secuencia entera se prueba
+ * sin base ni red, y la implementación real vive en `repo-supabase.ts` y `efectos.ts`.
+ *
+ * Principio de seguridad: ante cualquier duda NO se publica. Una corrida que no se aprobó a
+ * tiempo, que no pasa las reglas o cuyo contenido no está disponible, no sale.
+ */
+import { interpretarRespuesta } from "./aprobacion";
+import { corridasDoDia, fechaLocalDe, fechaLocalComoTexto, inicioDoPreparo, instanteDoSlot, type SlotDaGrade } from "./calendario";
+import { conteudoDePublicacaoSchema, type ConteudoDePublicacao } from "./contenido";
+import { FuenteError, type ResolucionDeCelda } from "./fuente";
+import { decidirEnvio } from "./reglas";
+
+export const MINUTOS_DE_PREPARO = 45;
+export const TOLERANCIA_MIN = 30;
+export const VENTANA_HORARIA = { desde: 7, ate: 22 } as const;
+
+export interface SlotDeDestino extends SlotDaGrade {
+  content_type: "price_list_general" | "picks_list" | "product_n";
+  product_index: number | null;
+  list_ref: string | null;
+  format: "text" | "image" | "reel";
+  approval_mode: "manual" | "auto";
+}
+
+export interface DestinoActivo {
+  id: string;
+  organizationId: string;
+  channelSessionId: string;
+  name: string;
+  dailyCap: number;
+  timezone: string;
+  paused: boolean;
+  sourceId: string | null;
+  group: { chatId: string; conversationId: string | null; enabled: boolean };
+  slots: SlotDeDestino[];
+  /** El aprobador del destino (fase 1: el primero). Su conversación es el chat propio de Diego. */
+  aprobador: { contactId: string; conversationId: string | null } | null;
+}
+
+export type EstadoDeCorrida =
+  | "preparing"
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "skipped";
+
+export interface CorridaFila {
+  id: string;
+  organizationId: string;
+  destinationId: string;
+  slotId: string | null;
+  localDate: string;
+  scheduledFor: Date;
+  state: EstadoDeCorrida;
+  content: unknown;
+  previewMessageId: string | null;
+}
+
+export interface Repo {
+  orgsConFuncion(): Promise<string[]>;
+  destinos(organizationId: string): Promise<DestinoActivo[]>;
+  /** Crea la corrida si no existe para (slot, fecha). Devuelve `null` si ya existía. */
+  crearCorrida(c: { organizationId: string; destinationId: string; slotId: string; localDate: string; scheduledFor: Date }): Promise<CorridaFila | null>;
+  corridasAbiertas(organizationId: string): Promise<CorridaFila[]>;
+  /** Compare-and-set: cambia solo si el estado actual está en `desde`. */
+  cambiarEstado(id: string, desde: readonly EstadoDeCorrida[], parche: Partial<{ state: EstadoDeCorrida; state_reason: string | null; content: unknown; preview_message_id: string | null; approval_message_id: string | null; approved_at: Date | null; sent_message_id: string | null; sent_at: Date | null }>): Promise<boolean>;
+  enviadasHoy(destinationId: string, localDate: string): Promise<number>;
+  /** Mensajes que la propia persona mandó a mano al grupo desde la medianoche local. */
+  manualesHoy(destino: DestinoActivo, desde: Date): Promise<number>;
+  /** Textos de las respuestas (mensajes de la conversación del aprobador que citan la vista previa). */
+  respuestasA(conversationId: string, previewMessageId: string, desde: Date): Promise<Array<string | null>>;
+}
+
+export interface Efectos {
+  resolver(destino: DestinoActivo, slot: SlotDeDestino): Promise<ResolucionDeCelda>;
+  /** Baja la pieza y la sube al Storage de la conversación del grupo (y la del aprobador, para la vista previa). */
+  guardarPieza(destino: DestinoActivo, runId: string, resolucion: ResolucionDeCelda): Promise<{ archivo: ConteudoDePublicacao["arquivos"][number]; rutaVistaPrevia: string } | null>;
+  enviarVistaPrevia(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao, rutaVistaPrevia: string | null, slot: SlotDeDestino): Promise<string>;
+  enviarAlGrupo(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao): Promise<{ messageId: string; fallo: boolean }>;
+  /** Pide permiso al motor de ritmo del número; si lo da, queda registrado como envío. */
+  ritmo(destino: DestinoActivo, now: Date): Promise<boolean>;
+}
+
+export interface Resultado {
+  creadas: number;
+  preparadas: number;
+  falladas: number;
+  aprobadas: number;
+  rechazadas: number;
+  vencidas: number;
+  enviadas: number;
+  falladasAlEnviar: number;
+  esperando: number;
+}
+
+const vacio = (): Resultado => ({ creadas: 0, preparadas: 0, falladas: 0, aprobadas: 0, rechazadas: 0, vencidas: 0, enviadas: 0, falladasAlEnviar: 0, esperando: 0 });
+
+const dentro = (now: Date, c: CorridaFila) => now.getTime() <= c.scheduledFor.getTime() + TOLERANCIA_MIN * 60_000;
+
+function motivoDeFuente(e: unknown): string {
+  return e instanceof FuenteError ? e.code : "error_al_preparar";
+}
+
+async function crearLasDelDia(repo: Repo, d: DestinoActivo, now: Date, r: Resultado): Promise<void> {
+  if (d.paused || !d.group.enabled) return;
+  const hoy = fechaLocalDe(now, d.timezone);
+  for (const c of corridasDoDia(d.slots, hoy, d.timezone)) {
+    const desde = inicioDoPreparo(c.scheduledFor, MINUTOS_DE_PREPARO).getTime();
+    const hasta = c.scheduledFor.getTime() + TOLERANCIA_MIN * 60_000;
+    if (now.getTime() < desde || now.getTime() > hasta) continue;
+    const nueva = await repo.crearCorrida({ organizationId: d.organizationId, destinationId: d.id, slotId: c.slotId, localDate: c.localDate, scheduledFor: c.scheduledFor });
+    if (nueva) r.creadas++;
+  }
+}
+
+async function preparar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<void> {
+  const slot = d.slots.find((s) => s.id === c.slotId);
+  const fallar = async (motivo: string) => {
+    if (await repo.cambiarEstado(c.id, ["preparing"], { state: "failed", state_reason: motivo })) r.falladas++;
+  };
+  if (!slot) return fallar("slot_eliminado");
+  if (!d.group.conversationId) return fallar("grupo_sin_conversacion");
+  if (slot.approval_mode === "manual" && (!d.aprobador || !d.aprobador.conversationId)) return fallar("sin_aprobador");
+  if (!dentro(now, c)) return fallar("fuera_de_tiempo");
+
+  let resolucion: ResolucionDeCelda;
+  try {
+    resolucion = await fx.resolver(d, slot);
+  } catch (e) {
+    return fallar(motivoDeFuente(e));
+  }
+
+  let archivos: ConteudoDePublicacao["arquivos"] = [];
+  let rutaVistaPrevia: string | null = null;
+  if (resolucion.pieza) {
+    try {
+      const guardada = await fx.guardarPieza(d, c.id, resolucion);
+      if (!guardada) return fallar("pieza_no_disponible");
+      archivos = [guardada.archivo];
+      rutaVistaPrevia = guardada.rutaVistaPrevia;
+    } catch {
+      return fallar("pieza_no_disponible");
+    }
+  }
+
+  const valido = conteudoDePublicacaoSchema.safeParse({
+    version: 1,
+    tipo: slot.content_type,
+    formato: slot.format,
+    texto: resolucion.texto,
+    arquivos: archivos,
+    origem: { lista: resolucion.origen.lista, produto: resolucion.origen.produto },
+    preparado_em: now.toISOString(),
+  });
+  if (!valido.success) return fallar("contenido_invalido");
+
+  if (slot.approval_mode === "auto") {
+    if (await repo.cambiarEstado(c.id, ["preparing"], { state: "approved", content: valido.data, approved_at: now })) r.preparadas++;
+    return;
+  }
+  try {
+    const previewId = await fx.enviarVistaPrevia(d, c, valido.data, rutaVistaPrevia, slot);
+    if (await repo.cambiarEstado(c.id, ["preparing"], { state: "awaiting_approval", content: valido.data, preview_message_id: previewId })) r.preparadas++;
+  } catch {
+    return fallar("vista_previa_no_enviada");
+  }
+}
+
+async function leerRespuesta(repo: Repo, d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<void> {
+  if (!dentro(now, c)) {
+    if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "expired", state_reason: "sin_aprobacion_a_tiempo" })) r.vencidas++;
+    return;
+  }
+  const conv = d.aprobador?.conversationId;
+  if (!conv || !c.previewMessageId) {
+    r.esperando++;
+    return;
+  }
+  const respuestas = await repo.respuestasA(conv, c.previewMessageId, new Date(c.scheduledFor.getTime() - 24 * 3600_000));
+  // La primera respuesta que decide, en orden de llegada, gana; el resto no cambia nada.
+  for (const texto of respuestas) {
+    const v = interpretarRespuesta(texto);
+    if (v === "aprobar") {
+      if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "approved", approved_at: now })) r.aprobadas++;
+      return;
+    }
+    if (v === "rechazar") {
+      if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "rejected", state_reason: "rechazada_por_el_aprobador" })) r.rechazadas++;
+      return;
+    }
+  }
+  r.esperando++;
+}
+
+async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<void> {
+  const hoy = fechaLocalDe(now, d.timezone);
+  const inicioDelDia = instanteDoSlot(hoy, "00:00", d.timezone) ?? now;
+  const decision = decidirEnvio({
+    now,
+    run: { state: c.state, scheduledFor: c.scheduledFor },
+    destino: { paused: d.paused, dailyCap: d.dailyCap, timezone: d.timezone },
+    funcionAtiva: true, // el cron solo recorre organizaciones con la función encendida
+    grupoLigado: d.group.enabled,
+    enviadasHoje: await repo.enviadasHoy(d.id, fechaLocalComoTexto(hoy)),
+    manuaisHoje: await repo.manualesHoy(d, inicioDelDia),
+    janela: VENTANA_HORARIA,
+    toleranciaMin: TOLERANCIA_MIN,
+  });
+  if (!decision.enviar) {
+    if (decision.terminal) {
+      const estado: EstadoDeCorrida = decision.motivo === "corrida_vencida" ? "expired" : "skipped";
+      if (await repo.cambiarEstado(c.id, ["approved"], { state: estado, state_reason: decision.motivo })) r.vencidas++;
+    } else r.esperando++;
+    return;
+  }
+  const contenido = conteudoDePublicacaoSchema.safeParse(c.content);
+  if (!contenido.success) {
+    await repo.cambiarEstado(c.id, ["approved"], { state: "failed", state_reason: "contenido_invalido" });
+    r.falladasAlEnviar++;
+    return;
+  }
+  if (!(await fx.ritmo(d, now))) {
+    r.esperando++;
+    return;
+  }
+  // Reservar la corrida ANTES de enviar: si otra pasada la tomó, esta no envía.
+  if (!(await repo.cambiarEstado(c.id, ["approved"], { state: "sending" }))) return;
+  try {
+    const res = await fx.enviarAlGrupo(d, c, contenido.data);
+    if (res.fallo) {
+      await repo.cambiarEstado(c.id, ["sending"], { state: "failed", state_reason: "envio_rechazado", sent_message_id: res.messageId });
+      r.falladasAlEnviar++;
+    } else {
+      await repo.cambiarEstado(c.id, ["sending"], { state: "sent", sent_message_id: res.messageId, sent_at: now });
+      r.enviadas++;
+    }
+  } catch {
+    // No se reintenta solo: un envío que pudo haber salido y se repite es peor que uno que no sale.
+    await repo.cambiarEstado(c.id, ["sending"], { state: "failed", state_reason: "error_al_enviar" });
+    r.falladasAlEnviar++;
+  }
+}
+
+/** Una pasada completa sobre todas las organizaciones que encendieron la función. */
+export async function rodarPublicaciones(repo: Repo, fx: Efectos, now: Date): Promise<Resultado> {
+  const r = vacio();
+  for (const orgId of await repo.orgsConFuncion()) {
+    const destinos = await repo.destinos(orgId);
+    for (const d of destinos) await crearLasDelDia(repo, d, now, r);
+    const porId = new Map(destinos.map((d) => [d.id, d]));
+    const abiertas = (await repo.corridasAbiertas(orgId)).sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime());
+    for (const c of abiertas) {
+      const d = porId.get(c.destinationId);
+      if (!d) continue;
+      if (c.state === "preparing") await preparar(repo, fx, d, c, now, r);
+      else if (c.state === "awaiting_approval") await leerRespuesta(repo, d, c, now, r);
+      else if (c.state === "approved") await enviar(repo, fx, d, c, now, r);
+    }
+  }
+  return r;
+}

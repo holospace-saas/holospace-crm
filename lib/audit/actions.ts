@@ -1839,6 +1839,8 @@ export const AUDIT_ACTIONS = [
   "publicaciones.destino_updated",
   "publicaciones.grade_updated",
   "publicaciones.funcion_updated",
+  // La pasada del cron que preparó, aprobó o envió publicaciones (solo cuando hubo efecto). Metadata: contadores.
+  "cron.publicaciones_worker",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */

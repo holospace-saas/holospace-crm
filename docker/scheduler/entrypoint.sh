@@ -77,6 +77,8 @@ CRONS="
 * * * * *|45|api/v1/cron/campaign-worker
 # Módulo opcional: não instalado, só lê a lista de módulos e sai, sem tocar nas tabelas dele.
 * * * * *|55|api/v1/cron/cadencia-worker
+# Publicações a grupos: prepara, lê a aprovação e envia. Minuto a minuto; sem organização com a função ligada o piso ocioso sai antes de tocar o banco.
+* * * * *|55|api/v1/cron/publicaciones-worker
 * * * * *|50|api/v1/cron/mensagens-agendadas
 */5 * * * *|60|api/v1/cron/webhook-log-retention
 # OAuth por contato dos servidores MCP do agente (migration 9095): revoga no

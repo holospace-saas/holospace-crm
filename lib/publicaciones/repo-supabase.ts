@@ -1,0 +1,185 @@
+/**
+ * El acceso a datos real del ciclo de publicaciones (cliente de servicio: toda consulta lleva
+ * `organization_id` a mano). Implementa `Repo` de `ejecucion.ts`.
+ */
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import type { CorridaFila, DestinoActivo, EstadoDeCorrida, Repo, SlotDeDestino } from "./ejecucion";
+
+const UNICO = "23505";
+
+type FilaDeCorrida = {
+  id: string;
+  organization_id: string;
+  destination_id: string;
+  slot_id: string | null;
+  local_date: string;
+  scheduled_for: string;
+  state: EstadoDeCorrida;
+  content: unknown;
+  preview_message_id: string | null;
+};
+
+const aCorrida = (f: FilaDeCorrida): CorridaFila => ({
+  id: f.id,
+  organizationId: f.organization_id,
+  destinationId: f.destination_id,
+  slotId: f.slot_id,
+  localDate: f.local_date,
+  scheduledFor: new Date(f.scheduled_for),
+  state: f.state,
+  content: f.content,
+  previewMessageId: f.preview_message_id,
+});
+
+const COLUMNAS_CORRIDA = "id, organization_id, destination_id, slot_id, local_date, scheduled_for, state, content, preview_message_id";
+
+function revisar(error: { message: string } | null, donde: string): void {
+  if (error) throw new Error(`publicaciones:${donde}:${error.message}`);
+}
+
+export function crearRepo(db: SupabaseClient): Repo {
+  return {
+    async orgsConFuncion() {
+      const { data, error } = await db.from("organizations").select("id").eq("settings->publicaciones->>enabled", "true");
+      revisar(error, "orgs");
+      return (data ?? []).map((o: { id: string }) => o.id);
+    },
+
+    async destinos(organizationId) {
+      const { data: filas, error } = await db
+        .from("publication_destinations")
+        .select("id, organization_id, channel_session_id, group_id, source_id, name, daily_cap, timezone, paused")
+        .eq("organization_id", organizationId);
+      revisar(error, "destinos");
+      const destinos = (filas ?? []) as Array<{
+        id: string; organization_id: string; channel_session_id: string; group_id: string; source_id: string | null;
+        name: string; daily_cap: number; timezone: string; paused: boolean;
+      }>;
+      if (destinos.length === 0) return [];
+      const ids = destinos.map((d) => d.id);
+
+      const [grupos, slots, aprobadores] = await Promise.all([
+        db.from("channel_session_groups").select("id, group_chat_id, conversation_id, enabled").eq("organization_id", organizationId).in("id", destinos.map((d) => d.group_id)),
+        db.from("publication_slots").select("id, destination_id, weekday, local_time, enabled, content_type, product_index, list_ref, format, approval_mode").eq("organization_id", organizationId).in("destination_id", ids),
+        db.from("publication_approvers").select("destination_id, contact_id, created_at").eq("organization_id", organizationId).in("destination_id", ids).order("created_at"),
+      ]);
+      revisar(grupos.error, "grupos");
+      revisar(slots.error, "slots");
+      revisar(aprobadores.error, "aprobadores");
+
+      const out: DestinoActivo[] = [];
+      for (const d of destinos) {
+        const g = (grupos.data ?? []).find((x: { id: string }) => x.id === d.group_id) as
+          | { group_chat_id: string; conversation_id: string | null; enabled: boolean }
+          | undefined;
+        if (!g) continue;
+        const ap = (aprobadores.data ?? []).find((a: { destination_id: string }) => a.destination_id === d.id) as { contact_id: string } | undefined;
+        let aprobador: DestinoActivo["aprobador"] = null;
+        if (ap) {
+          const { data: conv, error: e } = await db
+            .from("conversations")
+            .select("id")
+            .eq("organization_id", organizationId)
+            .eq("contact_id", ap.contact_id)
+            .eq("channel_session_id", d.channel_session_id)
+            .eq("is_group", false)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          revisar(e, "conversacion_del_aprobador");
+          aprobador = { contactId: ap.contact_id, conversationId: (conv as { id: string } | null)?.id ?? null };
+        }
+        out.push({
+          id: d.id,
+          organizationId: d.organization_id,
+          channelSessionId: d.channel_session_id,
+          name: d.name,
+          dailyCap: d.daily_cap,
+          timezone: d.timezone,
+          paused: d.paused,
+          sourceId: d.source_id,
+          group: { chatId: g.group_chat_id, conversationId: g.conversation_id, enabled: g.enabled },
+          slots: ((slots.data ?? []) as Array<SlotDeDestino & { destination_id: string }>).filter((s) => s.destination_id === d.id),
+          aprobador,
+        });
+      }
+      return out;
+    },
+
+    async crearCorrida(c) {
+      const { data, error } = await db
+        .from("publication_runs")
+        .insert({
+          organization_id: c.organizationId,
+          destination_id: c.destinationId,
+          slot_id: c.slotId,
+          local_date: c.localDate,
+          scheduled_for: c.scheduledFor.toISOString(),
+        })
+        .select(COLUMNAS_CORRIDA)
+        .single();
+      if (error?.code === UNICO) return null;
+      revisar(error, "crear_corrida");
+      return aCorrida(data as FilaDeCorrida);
+    },
+
+    async corridasAbiertas(organizationId) {
+      const { data, error } = await db
+        .from("publication_runs")
+        .select(COLUMNAS_CORRIDA)
+        .eq("organization_id", organizationId)
+        .in("state", ["preparing", "awaiting_approval", "approved"]);
+      revisar(error, "corridas_abiertas");
+      return ((data ?? []) as FilaDeCorrida[]).map(aCorrida);
+    },
+
+    async cambiarEstado(id, desde, parche) {
+      const fila: Record<string, unknown> = { ...parche };
+      for (const k of ["approved_at", "sent_at"] as const) {
+        const v = parche[k];
+        if (v instanceof Date) fila[k] = v.toISOString();
+      }
+      const { data, error } = await db.from("publication_runs").update(fila).eq("id", id).in("state", [...desde]).select("id");
+      revisar(error, "cambiar_estado");
+      return (data ?? []).length > 0;
+    },
+
+    async enviadasHoy(destinationId, localDate) {
+      const { count, error } = await db
+        .from("publication_runs")
+        .select("id", { count: "exact", head: true })
+        .eq("destination_id", destinationId)
+        .eq("local_date", localDate)
+        .eq("state", "sent");
+      revisar(error, "enviadas_hoy");
+      return count ?? 0;
+    },
+
+    async manualesHoy(destino, desde) {
+      if (!destino.group.conversationId) return 0;
+      const { count, error } = await db
+        .from("messages")
+        .select("id", { count: "exact", head: true })
+        .eq("organization_id", destino.organizationId)
+        .eq("conversation_id", destino.group.conversationId)
+        .eq("direction", "outbound")
+        .gte("created_at", desde.toISOString())
+        .or("metadata->>source.is.null,metadata->>source.neq.publicaciones");
+      revisar(error, "manuales_hoy");
+      return count ?? 0;
+    },
+
+    async respuestasA(conversationId, previewMessageId, desde) {
+      const { data, error } = await db
+        .from("messages")
+        .select("body, created_at")
+        .eq("conversation_id", conversationId)
+        .eq("reply_to_message_id", previewMessageId)
+        .gte("created_at", desde.toISOString())
+        .order("created_at");
+      revisar(error, "respuestas");
+      return ((data ?? []) as Array<{ body: string | null }>).map((m) => m.body);
+    },
+  };
+}
