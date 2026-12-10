@@ -303,7 +303,9 @@ export function crearRepo(db: SupabaseClient): Repo {
         .from("messages")
         .select("body, created_at")
         .eq("conversation_id", conversationId)
-        .eq("direction", "inbound")
+        // Entrante, O escrito a mano en el teléfono conectado (queda como saliente `external_device`):
+        // quien aprueba puede estar usando el mismo número. Se excluye lo que manda el propio sistema.
+        .or("sent_via.is.null,sent_via.neq.automation")
         .gt("created_at", desdeVp)
         .order("created_at");
       revisar(errSueltas, "respuestas_sueltas");
