@@ -343,7 +343,7 @@ export async function guardarCampana(db: SupabaseClient, ctx: Contexto, campanaI
     organizationId: ctx.organizationId,
     actorUserId: ctx.actorUserId,
     resourceType: "publication_campaign",
-    resourceId: id ?? undefined,
+    resourceId: id,
     requestId: ctx.requestId,
     metadata: { creada: campanaId === null, horarios: e.slots.length, grupos: e.targets.length, formato: e.format, paused: e.paused },
   });

@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/hooks/i18n/useT";
+import { rotuloDoContato } from "@/lib/contacts/rotulo-do-contato";
 import { tagDeIdioma } from "@/lib/i18n/datas";
 import { useIdioma } from "@/lib/i18n/IdiomaProvider";
 
@@ -650,12 +651,12 @@ function Configuracion({ fuentes, aprobadores, podeCriarFonte, onCambio }: { fue
         <div className="font-medium">{t("Quem aprova pelo WhatsApp")}</div>
         <div className="flex flex-wrap gap-2">
           {aprobadores.map((a) => (
-            <Badge key={a.id} variant="neutral">{a.contacts?.display_name ?? a.contacts?.name ?? a.contact_id}<button className="ml-2" onClick={() => void quitar(a)} aria-label={t("Retirar")}>×</button></Badge>
+            <Badge key={a.id} variant="neutral">{rotuloDoContato(a.contacts, t)}<button className="ml-2" onClick={() => void quitar(a)} aria-label={t("Retirar")}>×</button></Badge>
           ))}
         </div>
         <Input placeholder={t("Buscar contato pelo nome…")} value={busca} onChange={(e) => void buscar(e.target.value)} />
         {encontrados.map((c) => (
-          <div key={c.id} className="flex items-center justify-between gap-2 text-sm"><span>{c.display_name ?? c.name ?? c.id}</span><Button size="sm" variant="outline" onClick={() => void agregar(c)}>{t("Adicionar")}</Button></div>
+          <div key={c.id} className="flex items-center justify-between gap-2 text-sm"><span>{rotuloDoContato(c, t)}</span><Button size="sm" variant="outline" onClick={() => void agregar(c)}>{t("Adicionar")}</Button></div>
         ))}
         <p className="text-xs text-muted-foreground">{t("Quem aprova recebe a pré-visualização no próprio chat e responde citando-a com ok ou não.")}</p>
       </Card>

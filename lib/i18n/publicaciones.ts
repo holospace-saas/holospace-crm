@@ -19,6 +19,8 @@ export const TEXTOS_PUBLICACIONES = {
   "Ativa": { es: "Activa" },
   "Ativo": { es: "Activo" },
   "Automática": { es: "Automática" },
+  "Publicações em grupos de WhatsApp": { es: "Publicaciones en grupos de WhatsApp" },
+  "Promoções programadas em grupos de WhatsApp, aprovadas antes de sair. Módulo por cliente: só a plataforma o liga, e precisa de um site de conteúdo.": { es: "Promociones programadas en grupos de WhatsApp, aprobadas antes de salir. Módulo por cliente: solo lo enciende la plataforma y necesita un sitio de contenido." },
   "Onde chega a pré-visualização": { es: "Dónde llega la vista previa" },
   "No chat de quem aprova": { es: "Al chat de quien aprueba" },
   "No grupo, vale a primeira resposta SIM ou NÃO de quem esteja nele.": { es: "En el grupo, vale la primera respuesta SÍ o NO de quien esté en él." },

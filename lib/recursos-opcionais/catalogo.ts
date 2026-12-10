@@ -790,6 +790,18 @@ const DA_EMPRESA: RecursoOpcional[] = [
     ler: peloSettings((s) => capacidadesLigadas(s, []).includes("apresentacao_do_catalogo")),
   },
   {
+    id: "publicacoes_em_grupos",
+    nome: "Publicações em grupos de WhatsApp",
+    oQueFaz:
+      "Promoções programadas em grupos de WhatsApp, aprovadas antes de sair. Módulo por cliente: só a plataforma o liga, e precisa de um site de conteúdo.",
+    nivel: "organizacao",
+    padrao: "desligado",
+    quemDecide: "dono_do_servidor",
+    href: "/app/publicaciones",
+    capacidade: "publicaciones",
+    ler: peloSettings((s) => capacidadesLigadas(s, []).includes("publicaciones")),
+  },
+  {
     id: "capacidade_do_produto",
     nome: "Capacidade do produto",
     oQueFaz:
