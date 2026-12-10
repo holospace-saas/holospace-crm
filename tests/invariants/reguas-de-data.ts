@@ -430,6 +430,11 @@ export function reguasDeData(pool: pg.Pool): ReguaDeData[] {
  */
 export const FORA_DA_LISTA: readonly { arquivo: string; motivo: string }[] = [
   {
+    arquivo: "lib/publicaciones/repo-supabase.ts",
+    motivo:
+      "é a ESCRITA de `approved_at`/`sent_at` (`v instanceof Date ? toISOString`) ao mudar o estado da corrida, não uma régua de leitura; as datas que o ciclo lê chegam como `string` do PostgREST e entram em `new Date(...)`",
+  },
+  {
     arquivo: "lib/agent-engine/agent/inbound-turn.ts",
     motivo:
       "é a ESCRITA do snapshot do caso (`sent_at instanceof Date ? toISOString : String`), não uma régua de leitura; quem decide a hora na leitura é `falasDoSnapshot`, coberto",
