@@ -18,7 +18,13 @@ type Tipo = "price_list_general" | "picks_list" | "product_n";
 type Formato = "text" | "image" | "reel";
 
 type Horario = { weekday: number; local_time: string; product_index: number | null };
-type VistaDeCampana = { disponible: true; texto: string; pieza: { nombre: string; mime: string; bytes: number } | null } | { disponible: false; motivo: string };
+function Pieza({ url, mime }: { url: string | null; mime: string | null }) {
+  if (!url || !mime) return null;
+  if (mime.startsWith("video/")) return <video src={url} controls preload="metadata" className="max-h-80 rounded-md" />;
+  return <img src={url} alt="" className="max-h-80 rounded-md" />;
+}
+
+type VistaDeCampana = { disponible: true; texto: string; pieza: { nombre: string; mime: string; bytes: number; url: string } | null } | { disponible: false; motivo: string };
 
 type Campana = {
   id: string;
@@ -52,6 +58,8 @@ type Corrida = {
   state: string;
   state_reason: string | null;
   content: { texto?: string; formato?: string; arquivos?: unknown[]; origem?: { lista?: string | null } } | null;
+  pieza_url?: string | null;
+  pieza_mime?: string | null;
 };
 type GrupoLibre = { id: string; subject: string | null };
 type Fuente = { id: string; name: string; base_url: string };
@@ -259,8 +267,8 @@ function Hoy({ corridas, destinos, onCambio }: { corridas: Corrida[]; destinos: 
               <Badge variant={c.state === "failed" ? "warning" : "neutral"}>{nombreDelEstado(t, c.state)}</Badge>
             </div>
             <div className="text-sm text-muted-foreground">{grupo.map((x) => `${nombreDelGrupo(x.destination_id)} (${nombreDelEstado(t, x.state)})`).join(" · ")}</div>
+            <Pieza url={c.pieza_url} mime={c.pieza_mime} />
             {c.content?.texto && <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{c.content.texto}</pre>}
-            {c.content?.formato && c.content.formato !== "text" && <div className="text-sm text-muted-foreground">{c.content.formato === "image" ? t("Imagem") : t("Vídeo")} · {(c.content.arquivos ?? []).length}</div>}
             {pendientes.length > 0 && (
               <div className="flex gap-2">
                 <Button size="sm" onClick={() => void resolver(pendientes, "aprobar")}>{t("Aprovar para todos os grupos")}</Button>
@@ -373,7 +381,12 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
           {ver.datos && !ver.datos.disponible && <p className="text-sm text-destructive">{t("O site não tem este conteúdo agora.")} ({ver.datos.motivo})</p>}
           {ver.datos?.disponible && (
             <>
-              {ver.datos.pieza && <p className="text-sm text-muted-foreground">{t("Peça")}: {ver.datos.pieza.nombre} · {ver.datos.pieza.mime}</p>}
+              {ver.datos.pieza && (
+                <>
+                  <p className="text-sm text-muted-foreground">{t("Peça")}: {ver.datos.pieza.nombre} · {ver.datos.pieza.mime}</p>
+                  <Pieza url={ver.datos.pieza.url} mime={ver.datos.pieza.mime} />
+                </>
+              )}
               <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{ver.datos.texto}</pre>
             </>
           )}

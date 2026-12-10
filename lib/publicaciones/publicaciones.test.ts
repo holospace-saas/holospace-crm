@@ -73,6 +73,12 @@ describe("aprovação por resposta", () => {
     for (const t of ["no", "NO", "No publicar", "Rechazar", "👎"]) expect(interpretarRespuesta(t)).toBe("rechazar");
   });
 
+  it("varias palabras del mismo lado valen; mezcladas o con otras palabras, no", () => {
+    for (const t of ["Ok, dale", "sí listo", "dale ok!", "ok ok"]) expect(interpretarRespuesta(t)).toBe("aprobar");
+    for (const t of ["no, cancelar", "no no"]) expect(interpretarRespuesta(t)).toBe("rechazar");
+    for (const t of ["no ok", "ok publicar", "ok no", "dale pero mañana", "si no"]) expect(interpretarRespuesta(t)).toBe("otra");
+  });
+
   it("qualquer outro texto não decide nada", () => {
     for (const t of ["ok gracias", "no sé", "cambiá el precio", "", "  ", "okok", "si pero mañana"]) expect(interpretarRespuesta(t)).toBe("otra");
     expect(interpretarRespuesta(null)).toBe("otra");

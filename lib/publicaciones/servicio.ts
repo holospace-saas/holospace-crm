@@ -439,7 +439,16 @@ export async function listarCorridas(db: SupabaseClient, organizationId: string,
     const porCampana = new Map((ca ?? []).map((c: { id: string; name: string }) => [c.id, c.name]));
     for (const x of sl ?? []) nombres.set(x.id, { campaign_id: x.campaign_id, campaign_name: porCampana.get(x.campaign_id) ?? "" });
   }
-  return filas.map((r) => ({ ...r, ...(r.campaign_slot_id ? nombres.get(r.campaign_slot_id) : undefined) }));
+  // La pieza (imagen o reel) vive en el almacenamiento privado: la pantalla la ve con un enlace que vence.
+  const conPieza = await Promise.all(
+    filas.map(async (r) => {
+      const a = (r.content as { arquivos?: Array<{ storage_path?: string; mime?: string }> } | null)?.arquivos?.[0];
+      if (!a?.storage_path) return { ...r, pieza_url: null as string | null, pieza_mime: null as string | null };
+      const { data: firmada } = await db.storage.from("whatsapp-media").createSignedUrl(a.storage_path, 3600);
+      return { ...r, pieza_url: firmada?.signedUrl ?? null, pieza_mime: a.mime ?? null };
+    }),
+  );
+  return conPieza.map((r) => ({ ...r, ...(r.campaign_slot_id ? nombres.get(r.campaign_slot_id) : undefined) }));
 }
 
 /**
@@ -517,7 +526,7 @@ export async function vistaPreviaDeCampana(db: SupabaseClient, organizationId: s
     return {
       disponible: true as const,
       texto: armarTexto(c.format, c.header_text, r.texto, c.footer_text),
-      pieza: r.pieza ? { nombre: r.pieza.nombre, mime: r.pieza.mime, bytes: r.pieza.bytes } : null,
+      pieza: r.pieza ? { nombre: r.pieza.nombre, mime: r.pieza.mime, bytes: r.pieza.bytes, url: r.pieza.url } : null,
     };
   } catch (e) {
     if (e instanceof FuenteError) return { disponible: false as const, motivo: e.message };

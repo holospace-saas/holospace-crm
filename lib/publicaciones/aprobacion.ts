@@ -26,6 +26,13 @@ export function interpretarRespuesta(texto: string | null | undefined): Resposta
   const t = normalizar(texto);
   if (APROVAM.has(t)) return "aprobar";
   if (REJEITAM.has(t)) return "rechazar";
+  // Varias palabras, todas del mismo lado ("ok dale", "sí listo"): vale. Cualquier otra palabra,
+  // o un lado mezclado ("no ok"), no cambia nada. "publicar" solo vale como respuesta entera.
+  const palabras = t.split(" ");
+  if (palabras.length > 1) {
+    if (palabras.every((w) => w !== "publicar" && APROVAM.has(w))) return "aprobar";
+    if (palabras.every((w) => w !== "publicar" && REJEITAM.has(w))) return "rechazar";
+  }
   return "otra";
 }
 
