@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -287,6 +287,7 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
   const [b, setB] = useState<Borrador | null>(null);
   const [listas, setListas] = useState<Lista[]>([]);
   const [listasFalla, setListasFalla] = useState(false);
+  const editorRef = useRef<HTMLDivElement | null>(null);
   const [ver, setVer] = useState<{ id: string; nombre: string; cargando: boolean; datos: VistaDeCampana | null } | null>(null);
   const fuente = b?.source_id;
 
@@ -357,16 +358,18 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm text-muted-foreground">{t("Uma campanha é o que se publica, quando e em quais grupos.")}</p>
-        <Button onClick={() => setB(borradorVacio())}>{t("Nova campanha")}</Button>
+        <Button onClick={() => { setB(borradorVacio()); setTimeout(() => editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); }}>{t("Nova campanha")}</Button>
       </div>
       <div className="grid gap-3 md:grid-cols-3">
         {campanas.map((c) => (
           <Card key={c.id} className="space-y-1 p-4">
             <div className="flex items-center justify-between gap-2"><b>{c.name}</b><Badge variant={c.paused ? "warning" : "success"}>{c.paused ? t("Em pausa") : t("Ativa")}</Badge></div>
             <div className="text-sm text-muted-foreground">{nombreDelTipo(t, c.content_type)} · {nombreDelFormato(t, c.format)}</div>
-            <div className="text-sm text-muted-foreground">{[...new Set(c.slots.map((s) => hhmm(s.local_time)))].join(", ")} · {c.targets.length} {c.targets.length === 1 ? t("grupo") : t("grupos")}</div>
+            <div className="text-sm text-muted-foreground">{[...new Set(c.slots.map((s) => s.weekday))].sort((a, b) => a - b).map((d) => nombreDelDia(t, d)).join(" · ")} · {[...new Set(c.slots.map((s) => hhmm(s.local_time)))].join(", ")}</div>
+            {c.content_type === "product_n" && <div className="text-sm text-muted-foreground">{[...new Set(c.slots.map((s) => s.product_index).filter((n): n is number => n !== null && n !== undefined))].sort((a, b) => a - b).map((n) => `${t("Produto")} ${n}`).join(", ")}</div>}
+            <div className="text-sm text-muted-foreground">{c.targets.length} {c.targets.length === 1 ? t("grupo") : t("grupos")}</div>
             <div className="flex flex-wrap gap-2 pt-1">
-              <Button size="sm" variant="outline" onClick={() => setB(aBorrador(c))}>{t("Editar")}</Button>
+              <Button size="sm" variant="outline" onClick={() => { setB(aBorrador(c)); setTimeout(() => editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); }}>{t("Editar")}</Button>
               <Button size="sm" variant="outline" onClick={() => void verContenido(c)}>{t("Ver conteúdo")}</Button>
               <Button size="sm" variant="ghost" onClick={() => void pausar(c)}>{c.paused ? t("Retomar") : t("Pausar")}</Button>
               <Button size="sm" variant="ghost" onClick={() => void quitar(c)}>{t("Excluir")}</Button>
@@ -393,7 +396,7 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
         </Card>
       )}
       {b && (
-        <Card className="space-y-5 p-5">
+        <Card ref={editorRef} className="space-y-5 p-5">
           <div className="text-lg font-semibold">{b.id ? t("Editar campanha") : t("Nova campanha")}</div>
           <div className="space-y-2">
             <Label>{t("Nome")}</Label>
