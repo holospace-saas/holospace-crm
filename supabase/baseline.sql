@@ -98358,6 +98358,11 @@ comment on table public.publication_approvers is
 
 notify pgrst, 'reload schema';
 
+-- ---- publicações: grupo de aprovação por campanha (migration 9678) ----
+-- Espelho de supabase/migrations/20261210120000_9678_publicaciones_grupo_de_aprobacion.sql.
+alter table public.publication_campaigns
+  add column if not exists approval_group_id uuid references public.channel_session_groups(id) on delete set null;
+
 -- ---- posse dos objetos de public converge de novo, no fim do arquivo (migration 9651) ----
 --
 -- A chamada de cima alinhou o que o apêndice já tinha criado até os módulos serem reaplicados.

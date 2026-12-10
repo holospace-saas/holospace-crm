@@ -62,7 +62,7 @@ export function crearRepo(db: SupabaseClient): Repo {
       const [grupos, targets, campanas, aprobadores] = await Promise.all([
         db.from("channel_session_groups").select("id, group_chat_id, conversation_id, enabled").eq("organization_id", organizationId).in("id", destinos.map((d) => d.group_id)),
         db.from("publication_campaign_targets").select("campaign_id, destination_id, list_ref, position").eq("organization_id", organizationId).in("destination_id", ids),
-        db.from("publication_campaigns").select("id, source_id, content_type, format, header_text, footer_text, approval_mode, stagger_minutes, paused").eq("organization_id", organizationId),
+        db.from("publication_campaigns").select("id, name, source_id, content_type, format, header_text, footer_text, approval_mode, approval_group_id, stagger_minutes, paused").eq("organization_id", organizationId),
         db.from("publication_approvers").select("contact_id, created_at").eq("organization_id", organizationId).order("created_at").limit(1),
       ]);
       revisar(grupos.error, "grupos");
@@ -71,8 +71,13 @@ export function crearRepo(db: SupabaseClient): Repo {
       revisar(aprobadores.error, "aprobadores");
       const camps = (campanas.data ?? []) as Array<{
         id: string; source_id: string | null; content_type: SlotDeDestino["content_type"]; format: SlotDeDestino["format"];
-        header_text: string | null; footer_text: string | null; approval_mode: SlotDeDestino["approval_mode"]; stagger_minutes: number; paused: boolean;
+        header_text: string | null; footer_text: string | null; approval_mode: SlotDeDestino["approval_mode"]; approval_group_id: string | null; stagger_minutes: number; paused: boolean; name?: string;
       }>;
+      const gruposDeAprobacion = [...new Set(camps.map((c) => c.approval_group_id).filter((x): x is string => !!x))];
+      const gruposAp = gruposDeAprobacion.length === 0
+        ? { data: [] as Array<{ id: string; conversation_id: string | null; enabled: boolean; channel_session_id: string }>, error: null }
+        : await db.from("channel_session_groups").select("id, conversation_id, enabled, channel_session_id").eq("organization_id", organizationId).in("id", gruposDeAprobacion);
+      revisar(gruposAp.error, "grupos_de_aprobacion");
       const campIds = camps.map((c) => c.id);
       const slots = campIds.length === 0
         ? { data: [] as Array<{ id: string; campaign_id: string; weekday: number; local_time: string; product_index: number | null }>, error: null }
@@ -151,7 +156,13 @@ export function crearRepo(db: SupabaseClient): Repo {
               list_ref: t.list_ref,
               format: c.format,
               approval_mode: c.approval_mode,
+              // Solo vale un grupo del MISMO número que el destino: si no, la respuesta no llegaría a este canal.
+              grupo_aprobacion: (() => {
+                const ga = c.approval_group_id ? (gruposAp.data ?? []).find((x) => x.id === c.approval_group_id) : undefined;
+                return ga && ga.channel_session_id === d.channel_session_id ? { conversationId: ga.conversation_id, enabled: ga.enabled } : c.approval_group_id ? { conversationId: null, enabled: false } : null;
+              })(),
               campaign_id: c.id,
+              campaign_name: c.name ?? "",
               source_id: c.source_id,
               header_text: c.header_text,
               footer_text: c.footer_text,

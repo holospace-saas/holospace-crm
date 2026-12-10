@@ -35,6 +35,7 @@ type Campana = {
   header_text: string | null;
   footer_text: string | null;
   approval_mode: "manual" | "auto";
+  approval_group_id: string | null;
   stagger_minutes: number;
   paused: boolean;
   slots: Horario[];
@@ -42,6 +43,7 @@ type Campana = {
 };
 type Destino = {
   id: string;
+  group_id: string;
   name: string;
   daily_cap: number;
   paused: boolean;
@@ -76,6 +78,7 @@ type Borrador = {
   header_text: string;
   footer_text: string;
   approval_mode: "manual" | "auto";
+  approval_group_id: string;
   stagger_minutes: number;
   paused: boolean;
   dias: number[];
@@ -133,7 +136,7 @@ function nombreDelFormato(t: Traductor, f: Formato): string {
 const hhmm = (v: string) => String(v).slice(0, 5);
 
 function borradorVacio(): Borrador {
-  return { id: null, name: "", source_id: "", content_type: "picks_list", format: "text", header_text: "", footer_text: "", approval_mode: "manual", stagger_minutes: 5, paused: false, dias: [1, 3, 5], horas: [{ time: "10:00", product: 1 }], destinos: {} };
+  return { id: null, name: "", source_id: "", content_type: "picks_list", format: "text", header_text: "", footer_text: "", approval_mode: "manual", approval_group_id: "", stagger_minutes: 5, paused: false, dias: [1, 3, 5], horas: [{ time: "10:00", product: 1 }], destinos: {} };
 }
 
 function aBorrador(c: Campana): Borrador {
@@ -141,7 +144,7 @@ function aBorrador(c: Campana): Borrador {
   const horas = [...new Map(c.slots.map((s) => [hhmm(s.local_time), s.product_index ?? 1])).entries()].map(([time, product]) => ({ time, product }));
   return {
     id: c.id, name: c.name, source_id: c.source_id ?? "", content_type: c.content_type, format: c.format,
-    header_text: c.header_text ?? "", footer_text: c.footer_text ?? "", approval_mode: c.approval_mode,
+    header_text: c.header_text ?? "", footer_text: c.footer_text ?? "", approval_mode: c.approval_mode, approval_group_id: c.approval_group_id ?? "",
     stagger_minutes: c.stagger_minutes, paused: c.paused, dias, horas,
     destinos: Object.fromEntries(c.targets.map((x) => [x.destination_id, x.list_ref ?? ""])),
   };
@@ -154,20 +157,23 @@ export function PanelDePublicaciones({ podeCriarFonte }: { podeCriarFonte: boole
   const [destinos, setDestinos] = useState<Destino[]>([]);
   const [corridas, setCorridas] = useState<Corrida[]>([]);
   const [libres, setLibres] = useState<GrupoLibre[]>([]);
+  const [gruposAp, setGruposAp] = useState<GrupoLibre[]>([]);
   const [fuentes, setFuentes] = useState<Fuente[]>([]);
   const [aprobadores, setAprobadores] = useState<Aprobador[]>([]);
   const [erro, setErro] = useState(false);
 
   const recarregar = useCallback(async () => {
     try {
-      const [ca, d, co, l, f, ap] = await Promise.all([
+      const [ca, d, co, l, f, ap, ga] = await Promise.all([
         api<Campana[]>("/api/v1/publicaciones/campanas"),
         api<Destino[]>("/api/v1/publicaciones/destinos"),
         api<Corrida[]>("/api/v1/publicaciones/corridas?dias=7"),
         api<GrupoLibre[]>("/api/v1/publicaciones/grupos"),
         api<Fuente[]>("/api/v1/publicaciones/fuentes"),
         api<Aprobador[]>("/api/v1/publicaciones/aprobadores"),
+        api<GrupoLibre[]>("/api/v1/publicaciones/grupos?para=aprobacion"),
       ]);
+      setGruposAp(ga);
       setCampanas(ca); setDestinos(d); setCorridas(co); setLibres(l); setFuentes(f); setAprobadores(ap);
       setErro(false);
     } catch {
@@ -219,7 +225,7 @@ export function PanelDePublicaciones({ podeCriarFonte }: { podeCriarFonte: boole
         {pestana("config", t("Configuração"))}
       </div>
       {tab === "hoy" && <Hoy corridas={corridas} destinos={destinos} onCambio={() => void recarregar()} />}
-      {tab === "camp" && <Campanas campanas={campanas} destinos={destinos} fuentes={fuentes} onCambio={() => void recarregar()} />}
+      {tab === "camp" && <Campanas campanas={campanas} destinos={destinos} fuentes={fuentes} gruposAp={gruposAp} onCambio={() => void recarregar()} />}
       {tab === "grupos" && <Grupos destinos={destinos} libres={libres} onCambio={() => void recarregar()} />}
       {tab === "config" && <Configuracion fuentes={fuentes} aprobadores={aprobadores} podeCriarFonte={podeCriarFonte} onCambio={() => void recarregar()} />}
     </div>
@@ -282,7 +288,7 @@ function Hoy({ corridas, destinos, onCambio }: { corridas: Corrida[]; destinos: 
   );
 }
 
-function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana[]; destinos: Destino[]; fuentes: Fuente[]; onCambio: () => void }) {
+function Campanas({ campanas, destinos, fuentes, gruposAp, onCambio }: { campanas: Campana[]; destinos: Destino[]; fuentes: Fuente[]; gruposAp: GrupoLibre[]; onCambio: () => void }) {
   const t = useT();
   const [b, setB] = useState<Borrador | null>(null);
   const [listas, setListas] = useState<Lista[]>([]);
@@ -304,7 +310,7 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
     const cuerpo = {
       name: b.name, source_id: b.source_id || null, content_type: b.content_type,
       format: b.content_type === "price_list_general" ? "text" : b.format,
-      header_text: b.header_text, footer_text: b.footer_text, approval_mode: b.approval_mode,
+      header_text: b.header_text, footer_text: b.footer_text, approval_mode: b.approval_mode, approval_group_id: b.approval_mode === "manual" && b.approval_group_id ? b.approval_group_id : null,
       stagger_minutes: b.stagger_minutes, paused: b.paused, slots,
       targets: Object.entries(b.destinos).map(([destination_id, list_ref]) => ({ destination_id, list_ref: list_ref || null })),
     };
@@ -477,6 +483,18 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
               <option value="manual">{t("Manual: aprova quem foi escolhido por WhatsApp")}</option>
               <option value="auto">{t("Automática")}</option>
             </select>
+            {b.approval_mode === "manual" && (
+              <>
+                <Label>{t("Onde chega a pré-visualização")}</Label>
+                <select className={seletor} value={b.approval_group_id} onChange={(e) => set({ approval_group_id: e.target.value })}>
+                  <option value="">{t("No chat de quem aprova")}</option>
+                  {gruposAp.filter((g) => !Object.keys(b.destinos).some((id) => destinos.find((d) => d.id === id)?.group_id === g.id)).map((g) => (
+                    <option key={g.id} value={g.id}>{g.subject ?? g.id}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground">{b.approval_group_id ? t("No grupo, vale a primeira resposta SIM ou NÃO de quem esteja nele.") : t("Só quem foi escolhido como aprovador pode responder.")}</p>
+              </>
+            )}
             <p className="text-xs text-muted-foreground">{t("Uma só aprovação vale para todos os grupos com o mesmo conteúdo.")}</p>
           </div>
           <div className="flex gap-2">

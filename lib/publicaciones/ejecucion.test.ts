@@ -25,7 +25,9 @@ function slot(o: Partial<SlotDeDestino> = {}): SlotDeDestino {
     list_ref: "7",
     format: "text",
     approval_mode: "manual",
+    grupo_aprobacion: null,
     campaign_id: "camp-1",
+    campaign_name: "Lista Importados · Texto",
     source_id: "src-1",
     header_text: null,
     footer_text: null,
@@ -54,6 +56,7 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
   const respuestas: Array<string | null> = [];
   const enviados: string[] = [];
   const previews: string[] = [];
+  const leidas: string[] = [];
   let ritmoPermite = true;
   let resolver: () => Promise<{ texto: string; pieza: null; origen: { lista: string | null; produto: number | null } }> = async () => ({
     texto: "*Lista Holspace*\nMalbec $12.500",
@@ -82,7 +85,10 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
     },
     enviadasHoy: async () => sentToday,
     manualesHoy: async () => opciones.manualesHoy ?? 0,
-    respuestasA: async () => [...respuestas],
+    respuestasA: async (conv) => {
+      leidas.push(conv);
+      return [...respuestas];
+    },
     vistaPreviaDeHermana: async () => opciones.hermana ?? null,
   };
 
@@ -108,6 +114,7 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
     respuestas,
     enviados,
     previews,
+    leidas,
     ritmo: (v: boolean) => (ritmoPermite = v),
     fuente: (f: typeof resolver) => (resolver = f),
   };
@@ -290,5 +297,38 @@ describe("campañas: encabezado, pie, escalonado y aprobación compartida", () =
     await rodarPublicaciones(w.repo, w.fx, T("12:30"));
     expect(w.previews).toHaveLength(0);
     expect(w.corridas[0]).toMatchObject({ state: "awaiting_approval", previewMessageId: "preview-de-otro-grupo" });
+  });
+
+  describe("grupo de aprobación", () => {
+    const conGrupo = (g: SlotDeDestino["grupo_aprobacion"], aprobador: DestinoActivo["aprobador"] = { contactId: "diego", conversationId: "conv-diego" }) =>
+      destino({ slots: [slot({ grupo_aprobacion: g })], aprobador });
+
+    it("lee las respuestas en el grupo de aprobación y no en el chat del aprobador; la primera decide", async () => {
+      const w = mundo(conGrupo({ conversationId: "conv-aprob", enabled: true }));
+      await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+      expect(w.corridas[0]?.state).toBe("awaiting_approval");
+      w.respuestas.push("no", "ok");
+      await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+      expect(w.leidas.at(-1)).toBe("conv-aprob");
+      expect(w.corridas[0]?.state).toBe("rejected");
+      expect(w.enviados).toHaveLength(0);
+    });
+
+    it("aprobada en el grupo, publica; funciona aunque la organización no tenga aprobador", async () => {
+      const w = mundo(conGrupo({ conversationId: "conv-aprob", enabled: true }, null));
+      await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+      w.respuestas.push("ok");
+      await rodarPublicaciones(w.repo, w.fx, T("12:45"));
+      await rodarPublicaciones(w.repo, w.fx, T("13:00"));
+      expect(w.corridas[0]?.state).toBe("sent");
+      expect(w.enviados).toEqual(["run-1"]);
+    });
+
+    it("si el grupo de aprobación se apagó, no manda nada ni cae al chat del aprobador", async () => {
+      const w = mundo(conGrupo({ conversationId: "conv-aprob", enabled: false }));
+      await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+      expect(w.corridas[0]?.state).toBe("failed");
+      expect(w.previews).toHaveLength(0);
+    });
   });
 });

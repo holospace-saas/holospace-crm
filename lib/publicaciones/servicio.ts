@@ -24,6 +24,7 @@ export type CodigoDeErro =
   | "campana_nao_encontrada"
   | "campana_ja_existe"
   | "horario_ocupado"
+  | "grupo_aprobacion_invalido"
   | "contacto_nao_encontrado"
   | "aprobador_ja_existe"
   | "corrida_nao_encontrada"
@@ -178,6 +179,26 @@ async function asegurarConversacionDelGrupo(
   await ingest.vincular(organizationId, g.id, contactId, conversationId);
 }
 
+/**
+ * El grupo donde se pide la aprobación: encendido en Conexiones › Grupos, del mismo número que
+ * los grupos de destino y NUNCA uno de ellos (la vista previa no puede salir donde se publica).
+ */
+async function conferirGrupoDeAprobacion(db: SupabaseClient, organizationId: string, grupoId: string, destinoIds: string[]) {
+  const { data: g, error } = await db
+    .from("channel_session_groups")
+    .select("id, channel_session_id, group_chat_id, subject, contact_id, conversation_id, enabled")
+    .eq("organization_id", organizationId)
+    .eq("id", grupoId)
+    .maybeSingle();
+  if (error) falhou(error);
+  if (!g || !g.enabled) throw new PublicacionError("grupo_aprobacion_invalido");
+  const { data: destinos, error: errD } = await db.from("publication_destinations").select("group_id, channel_session_id").eq("organization_id", organizationId).in("id", destinoIds);
+  if (errD) falhou(errD);
+  const filas = (destinos ?? []) as Array<{ group_id: string; channel_session_id: string }>;
+  if (filas.some((d) => d.group_id === grupoId || d.channel_session_id !== g.channel_session_id)) throw new PublicacionError("grupo_aprobacion_invalido");
+  if (!g.conversation_id) await asegurarConversacionDelGrupo(db, organizationId, g);
+}
+
 async function conferirFuente(db: SupabaseClient, organizationId: string, sourceId: string) {
   const { data, error } = await db
     .from("publication_sources")
@@ -259,6 +280,8 @@ export async function guardarCampana(db: SupabaseClient, ctx: Contexto, campanaI
   if (errD) falhou(errD);
   if ((destinos ?? []).length !== destinoIds.length) throw new PublicacionError("destino_nao_encontrado");
 
+  if (e.approval_group_id) await conferirGrupoDeAprobacion(db, ctx.organizationId, e.approval_group_id, destinoIds);
+
   // Choque de horarios con OTRAS campañas en los mismos grupos.
   const { data: ajenos, error: errT } = await db.from("publication_campaign_targets").select("campaign_id").eq("organization_id", ctx.organizationId).in("destination_id", destinoIds);
   if (errT) falhou(errT);
@@ -278,6 +301,7 @@ export async function guardarCampana(db: SupabaseClient, ctx: Contexto, campanaI
     header_text: e.header_text,
     footer_text: e.footer_text,
     approval_mode: e.approval_mode,
+    approval_group_id: e.approval_group_id,
     stagger_minutes: e.stagger_minutes,
     paused: e.paused,
   };
@@ -485,6 +509,13 @@ export async function resolverCorrida(db: SupabaseClient, ctx: Contexto, corrida
   return data[0];
 }
 
+
+/** Todos los grupos encendidos en Conexiones › Grupos: candidatos a recibir las vistas previas de aprobación. */
+export async function listarGruposDeAprobacion(db: SupabaseClient, organizationId: string) {
+  const { data, error } = await db.from("channel_session_groups").select("id, subject, group_chat_id, channel_session_id").eq("organization_id", organizationId).eq("enabled", true).order("subject");
+  if (error) falhou(error);
+  return data ?? [];
+}
 
 /** Grupos encendidos en Conexiones › Grupos que todavía no son destino de publicaciones. */
 export async function listarGruposDisponibles(db: SupabaseClient, organizationId: string) {

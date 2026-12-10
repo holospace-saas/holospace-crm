@@ -53,13 +53,22 @@ async function bajarPieza(url: string, esperados: number): Promise<Buffer> {
   }
 }
 
-function encabezadoDeVistaPrevia(d: DestinoActivo, c: CorridaFila): string {
+const NOMBRE_DE_FORMATO: Record<ConteudoDePublicacao["formato"], string> = { text: "texto", image: "post (imagen)", reel: "reel (video)" };
+
+/**
+ * El aviso que acompaña a cada vista previa: qué publicación es, cuándo y dónde sale, en qué
+ * formato, y la pregunta con cómo aceptar o cancelar. Va ARRIBA del contenido: en imagen y video
+ * el texto es una leyenda con tope, y lo que se corta tiene que ser el contenido, nunca la pregunta.
+ */
+export function encabezadoDeVistaPrevia(d: DestinoActivo, c: CorridaFila, slot: SlotDeDestino, formato: ConteudoDePublicacao["formato"]): string {
   const hora = new Intl.DateTimeFormat("es-AR", { timeZone: d.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(c.scheduledFor);
   return [
-    `VISTA PREVIA para "${d.name}" a las ${hora}.`,
-    "Para publicarla, respondé OK citando este mensaje. Para cancelarla, respondé NO. Si no respondés antes de la hora, no se publica.",
+    `PUBLICACIÓN PARA APROBAR: "${slot.campaign_name}"`,
+    `Sale hoy a las ${hora} en el grupo "${d.name}", como ${NOMBRE_DE_FORMATO[formato]}.`,
+    `¿Aceptás que salga? Respondé OK para publicarla o NO para cancelarla, citando este mensaje.${slot.grupo_aprobacion ? " Vale la primera respuesta que llegue." : ""} Si nadie responde antes de la hora, no se publica.`,
     "",
     "────────────",
+    "Contenido:",
     "",
   ].join("\n");
 }
@@ -97,7 +106,7 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       return resolverCelda(slot, fuente);
     },
 
-    async guardarPieza(d, _runId, resolucion) {
+    async guardarPieza(d, _runId, resolucion, conversacionDeAprobacion) {
       const pieza = resolucion.pieza;
       if (!pieza || !d.group.conversationId) return null;
       const bytes = await bajarPieza(pieza.url, pieza.bytes);
@@ -110,10 +119,10 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       });
       if (!alGrupo.ok) return null;
       let rutaVistaPrevia = "";
-      if (d.aprobador?.conversationId) {
+      if (conversacionDeAprobacion) {
         const alAprobador = await subirMidiaDaConversa(db, {
           organizationId: d.organizationId,
-          conversationId: d.aprobador.conversationId,
+          conversationId: conversacionDeAprobacion,
           bytes,
           mime: pieza.mime,
           filename: pieza.nombre,
@@ -126,19 +135,24 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       };
     },
 
-    async enviarVistaPrevia(d, c, contenido, rutaVistaPrevia) {
-      if (!d.aprobador) throw new Error("sin_aprobador");
-      const boundary = await beginServiceAtOrigin(db, d.organizationId, d.aprobador.contactId, d.channelSessionId);
+    async enviarVistaPrevia(d, c, contenido, rutaVistaPrevia, slot) {
       const clave = `publicaciones:preview:${c.id}`;
-      const ctx: HandlerCtx = {
-        organization_id: d.organizationId,
-        serviceBoundary: boundary,
-        actor: { type: "webhook_source", id: clave },
-        internalMessageId: idDeterministico(clave),
-        requestId: clave,
-      };
-      const texto = encabezadoDeVistaPrevia(d, c) + contenido.texto;
-      const m = await enviar(ctx, boundary.conversation_id, contenido, texto, rutaVistaPrevia || null, {
+      const texto = encabezadoDeVistaPrevia(d, c, slot, contenido.formato) + contenido.texto;
+      // Con grupo de aprobación la vista previa sale directo a ese grupo (no hay ventana de servicio de un contacto que abrir);
+      // sin grupo, al chat 1:1 del aprobador, como siempre.
+      let conversationId: string;
+      let ctx: HandlerCtx;
+      if (slot.grupo_aprobacion) {
+        if (!slot.grupo_aprobacion.enabled || !slot.grupo_aprobacion.conversationId) throw new Error("grupo_de_aprobacion_no_disponible");
+        conversationId = slot.grupo_aprobacion.conversationId;
+        ctx = { organization_id: d.organizationId, actor: { type: "webhook_source", id: clave }, internalMessageId: idDeterministico(clave), requestId: clave };
+      } else {
+        if (!d.aprobador) throw new Error("sin_aprobador");
+        const boundary = await beginServiceAtOrigin(db, d.organizationId, d.aprobador.contactId, d.channelSessionId);
+        conversationId = boundary.conversation_id;
+        ctx = { organization_id: d.organizationId, serviceBoundary: boundary, actor: { type: "webhook_source", id: clave }, internalMessageId: idDeterministico(clave), requestId: clave };
+      }
+      const m = await enviar(ctx, conversationId, contenido, texto, rutaVistaPrevia || null, {
         source: "publicaciones_preview",
         publication_run_id: c.id,
         idempotency_key: clave,

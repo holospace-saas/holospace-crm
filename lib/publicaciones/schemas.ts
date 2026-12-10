@@ -82,6 +82,8 @@ export const campanaSchema = z
     header_text: mensaje,
     footer_text: mensaje,
     approval_mode: z.enum(["manual", "auto"]).default("manual"),
+    /** Grupo de WhatsApp donde sale la vista previa; el primero que responde SÍ o NO decide. Sin grupo, el chat del aprobador. */
+    approval_group_id: z.string().uuid().nullable().default(null),
     stagger_minutes: z.number().int().min(0).max(60).default(5),
     paused: z.boolean().default(false),
     slots: z.array(horarioSchema).min(1).max(100),

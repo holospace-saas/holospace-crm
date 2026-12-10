@@ -29,11 +29,20 @@ export interface SlotDeDestino extends SlotDaGrade {
   list_ref: string | null;
   format: "text" | "image" | "reel";
   approval_mode: "manual" | "auto";
+  /** Grupo donde se pide la aprobación (el primero que responde decide); `null` = el chat del aprobador. */
+  grupo_aprobacion: { conversationId: string | null; enabled: boolean } | null;
   /** Campaña de la que sale este horario (fuente de la verdad: la grade del grupo es derivada). */
   campaign_id: string;
+  campaign_name: string;
   source_id: string | null;
   header_text: string | null;
   footer_text: string | null;
+}
+
+/** La conversación donde se pide y se lee la aprobación de un horario: el grupo elegido o el chat del aprobador. */
+export function conversacionDeAprobacion(d: DestinoActivo, slot: SlotDeDestino): string | null {
+  if (slot.grupo_aprobacion) return slot.grupo_aprobacion.enabled ? slot.grupo_aprobacion.conversationId : null;
+  return d.aprobador?.conversationId ?? null;
 }
 
 export interface DestinoActivo {
@@ -96,7 +105,7 @@ export interface Repo {
 export interface Efectos {
   resolver(destino: DestinoActivo, slot: SlotDeDestino): Promise<ResolucionDeCelda>;
   /** Baja la pieza y la sube al Storage de la conversación del grupo (y la del aprobador, para la vista previa). */
-  guardarPieza(destino: DestinoActivo, runId: string, resolucion: ResolucionDeCelda): Promise<{ archivo: ConteudoDePublicacao["arquivos"][number]; rutaVistaPrevia: string } | null>;
+  guardarPieza(destino: DestinoActivo, runId: string, resolucion: ResolucionDeCelda, conversacionDeAprobacion: string | null): Promise<{ archivo: ConteudoDePublicacao["arquivos"][number]; rutaVistaPrevia: string } | null>;
   enviarVistaPrevia(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao, rutaVistaPrevia: string | null, slot: SlotDeDestino): Promise<string>;
   enviarAlGrupo(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao): Promise<{ messageId: string; fallo: boolean }>;
   /** Pide permiso al motor de ritmo del número; si lo da, queda registrado como envío. */
@@ -142,7 +151,8 @@ async function preparar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFil
   };
   if (!slot) return fallar("slot_eliminado");
   if (!d.group.conversationId) return fallar("grupo_sin_conversacion");
-  if (slot.approval_mode === "manual" && (!d.aprobador || !d.aprobador.conversationId)) return fallar("sin_aprobador");
+  const convAprobacion = conversacionDeAprobacion(d, slot);
+  if (slot.approval_mode === "manual" && !convAprobacion) return fallar(slot.grupo_aprobacion ? "grupo_de_aprobacion_no_disponible" : "sin_aprobador");
   if (!dentro(now, c)) return fallar("fuera_de_tiempo");
 
   let resolucion: ResolucionDeCelda;
@@ -156,7 +166,7 @@ async function preparar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFil
   let rutaVistaPrevia: string | null = null;
   if (resolucion.pieza) {
     try {
-      const guardada = await fx.guardarPieza(d, c.id, resolucion);
+      const guardada = await fx.guardarPieza(d, c.id, resolucion, convAprobacion);
       if (!guardada) return fallar("pieza_no_disponible");
       archivos = [guardada.archivo];
       rutaVistaPrevia = guardada.rutaVistaPrevia;
@@ -196,7 +206,8 @@ async function leerRespuesta(repo: Repo, d: DestinoActivo, c: CorridaFila, now: 
     if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "expired", state_reason: "sin_aprobacion_a_tiempo" })) r.vencidas++;
     return;
   }
-  const conv = d.aprobador?.conversationId;
+  const slot = d.slots.find((s) => s.id === c.slotId);
+  const conv = slot ? conversacionDeAprobacion(d, slot) : null;
   if (!conv || !c.previewMessageId) {
     r.esperando++;
     return;
