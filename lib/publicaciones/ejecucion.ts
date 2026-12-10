@@ -15,7 +15,7 @@
  */
 import { interpretarRespuesta } from "./aprobacion";
 import { corridasDoDia, fechaLocalDe, fechaLocalComoTexto, inicioDoPreparo, instanteDoSlot, type SlotDaGrade } from "./calendario";
-import { conteudoDePublicacaoSchema, type ConteudoDePublicacao } from "./contenido";
+import { armarTexto, conteudoDePublicacaoSchema, type ConteudoDePublicacao } from "./contenido";
 import { FuenteError, type ResolucionDeCelda } from "./fuente";
 import { decidirEnvio } from "./reglas";
 
@@ -29,6 +29,11 @@ export interface SlotDeDestino extends SlotDaGrade {
   list_ref: string | null;
   format: "text" | "image" | "reel";
   approval_mode: "manual" | "auto";
+  /** Campaña de la que sale este horario (fuente de la verdad: la grade del grupo es derivada). */
+  campaign_id: string;
+  source_id: string | null;
+  header_text: string | null;
+  footer_text: string | null;
 }
 
 export interface DestinoActivo {
@@ -39,10 +44,9 @@ export interface DestinoActivo {
   dailyCap: number;
   timezone: string;
   paused: boolean;
-  sourceId: string | null;
   group: { chatId: string; conversationId: string | null; enabled: boolean };
   slots: SlotDeDestino[];
-  /** El aprobador del destino (fase 1: el primero). Su conversación es el chat propio de Diego. */
+  /** El aprobador de la organización (fase 1: el primero). Su conversación, en el número de este grupo, es el chat propio de Diego. */
   aprobador: { contactId: string; conversationId: string | null } | null;
 }
 
@@ -72,9 +76,14 @@ export interface CorridaFila {
 export interface Repo {
   orgsConFuncion(): Promise<string[]>;
   destinos(organizationId: string): Promise<DestinoActivo[]>;
-  /** Crea la corrida si no existe para (slot, fecha). Devuelve `null` si ya existía. */
+  /** Crea la corrida si no existe para (horario, grupo, fecha). Devuelve `null` si ya existía. */
   crearCorrida(c: { organizationId: string; destinationId: string; slotId: string; localDate: string; scheduledFor: Date }): Promise<CorridaFila | null>;
   corridasAbiertas(organizationId: string): Promise<CorridaFila[]>;
+  /**
+   * La vista previa que otro grupo de la MISMA campaña ya mandó hoy para este mismo contenido
+   * (misma lista): se reutiliza, así quien aprueba recibe una sola vez cada variante.
+   */
+  vistaPreviaDeHermana(c: { slotId: string; localDate: string; lista: string | null; exceptoCorridaId: string; channelSessionId: string }): Promise<string | null>;
   /** Compare-and-set: cambia solo si el estado actual está en `desde`. */
   cambiarEstado(id: string, desde: readonly EstadoDeCorrida[], parche: Partial<{ state: EstadoDeCorrida; state_reason: string | null; content: unknown; preview_message_id: string | null; approval_message_id: string | null; approved_at: Date | null; sent_message_id: string | null; sent_at: Date | null }>): Promise<boolean>;
   enviadasHoy(destinationId: string, localDate: string): Promise<number>;
@@ -160,7 +169,7 @@ async function preparar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFil
     version: 1,
     tipo: slot.content_type,
     formato: slot.format,
-    texto: resolucion.texto,
+    texto: armarTexto(slot.format, slot.header_text, resolucion.texto, slot.footer_text),
     arquivos: archivos,
     origem: { lista: resolucion.origen.lista, produto: resolucion.origen.produto },
     preparado_em: now.toISOString(),
@@ -172,7 +181,10 @@ async function preparar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFil
     return;
   }
   try {
-    const previewId = await fx.enviarVistaPrevia(d, c, valido.data, rutaVistaPrevia, slot);
+    // Una sola vista previa por variante: si otro grupo de la campaña ya la mandó, esta corrida
+    // espera la misma respuesta y no molesta de nuevo a quien aprueba.
+    const hermana = await repo.vistaPreviaDeHermana({ slotId: slot.id, localDate: c.localDate, lista: resolucion.origen.lista, exceptoCorridaId: c.id, channelSessionId: d.channelSessionId });
+    const previewId = hermana ?? (await fx.enviarVistaPrevia(d, c, valido.data, rutaVistaPrevia, slot));
     if (await repo.cambiarEstado(c.id, ["preparing"], { state: "awaiting_approval", content: valido.data, preview_message_id: previewId })) r.preparadas++;
   } catch {
     return fallar("vista_previa_no_enviada");

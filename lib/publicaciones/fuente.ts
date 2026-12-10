@@ -13,7 +13,6 @@ import { z } from "zod";
 import { byteaToBuffer, decryptKey } from "@/lib/crypto/aes_gcm";
 import { assertUrlDeMidiaSegura } from "@/lib/messaging/media/url-de-midia-externa";
 
-import type { SlotEntrada } from "./schemas";
 
 const TIMEOUT_MS = 15_000;
 const LIMITE_JSON_BYTES = 2 * 1024 * 1024;
@@ -165,7 +164,7 @@ export interface ResolucionDeCelda {
  * con el motivo. Nunca inventa contenido: si falta la lista o la pieza, no se publica.
  */
 export async function resolverCelda(
-  slot: Pick<SlotEntrada, "content_type" | "product_index" | "list_ref" | "format">,
+  slot: { content_type: "price_list_general" | "picks_list" | "product_n"; product_index: number | null; list_ref: string | null; format: "text" | "image" | "reel" },
   f: FuenteConectada,
   fetcher: Fetcher = fetch as Fetcher,
 ): Promise<ResolucionDeCelda> {

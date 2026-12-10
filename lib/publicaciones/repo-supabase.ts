@@ -12,7 +12,7 @@ type FilaDeCorrida = {
   id: string;
   organization_id: string;
   destination_id: string;
-  slot_id: string | null;
+  campaign_slot_id: string | null;
   local_date: string;
   scheduled_for: string;
   state: EstadoDeCorrida;
@@ -24,7 +24,7 @@ const aCorrida = (f: FilaDeCorrida): CorridaFila => ({
   id: f.id,
   organizationId: f.organization_id,
   destinationId: f.destination_id,
-  slotId: f.slot_id,
+  slotId: f.campaign_slot_id,
   localDate: f.local_date,
   scheduledFor: new Date(f.scheduled_for),
   state: f.state,
@@ -32,7 +32,7 @@ const aCorrida = (f: FilaDeCorrida): CorridaFila => ({
   previewMessageId: f.preview_message_id,
 });
 
-const COLUMNAS_CORRIDA = "id, organization_id, destination_id, slot_id, local_date, scheduled_for, state, content, preview_message_id";
+const COLUMNAS_CORRIDA = "id, organization_id, destination_id, campaign_slot_id, local_date, scheduled_for, state, content, preview_message_id";
 
 function revisar(error: { message: string } | null, donde: string): void {
   if (error) throw new Error(`publicaciones:${donde}:${error.message}`);
@@ -49,46 +49,82 @@ export function crearRepo(db: SupabaseClient): Repo {
     async destinos(organizationId) {
       const { data: filas, error } = await db
         .from("publication_destinations")
-        .select("id, organization_id, channel_session_id, group_id, source_id, name, daily_cap, timezone, paused")
+        .select("id, organization_id, channel_session_id, group_id, name, daily_cap, timezone, paused")
         .eq("organization_id", organizationId);
       revisar(error, "destinos");
       const destinos = (filas ?? []) as Array<{
-        id: string; organization_id: string; channel_session_id: string; group_id: string; source_id: string | null;
+        id: string; organization_id: string; channel_session_id: string; group_id: string;
         name: string; daily_cap: number; timezone: string; paused: boolean;
       }>;
       if (destinos.length === 0) return [];
       const ids = destinos.map((d) => d.id);
 
-      const [grupos, slots, aprobadores] = await Promise.all([
+      const [grupos, targets, campanas, aprobadores] = await Promise.all([
         db.from("channel_session_groups").select("id, group_chat_id, conversation_id, enabled").eq("organization_id", organizationId).in("id", destinos.map((d) => d.group_id)),
-        db.from("publication_slots").select("id, destination_id, weekday, local_time, enabled, content_type, product_index, list_ref, format, approval_mode").eq("organization_id", organizationId).in("destination_id", ids),
-        db.from("publication_approvers").select("destination_id, contact_id, created_at").eq("organization_id", organizationId).in("destination_id", ids).order("created_at"),
+        db.from("publication_campaign_targets").select("campaign_id, destination_id, list_ref, position").eq("organization_id", organizationId).in("destination_id", ids),
+        db.from("publication_campaigns").select("id, source_id, content_type, format, header_text, footer_text, approval_mode, stagger_minutes, paused").eq("organization_id", organizationId),
+        db.from("publication_approvers").select("contact_id, created_at").eq("organization_id", organizationId).order("created_at").limit(1),
       ]);
       revisar(grupos.error, "grupos");
-      revisar(slots.error, "slots");
+      revisar(targets.error, "targets");
+      revisar(campanas.error, "campanas");
       revisar(aprobadores.error, "aprobadores");
+      const camps = (campanas.data ?? []) as Array<{
+        id: string; source_id: string | null; content_type: SlotDeDestino["content_type"]; format: SlotDeDestino["format"];
+        header_text: string | null; footer_text: string | null; approval_mode: SlotDeDestino["approval_mode"]; stagger_minutes: number; paused: boolean;
+      }>;
+      const campIds = camps.map((c) => c.id);
+      const slots = campIds.length === 0
+        ? { data: [] as Array<{ id: string; campaign_id: string; weekday: number; local_time: string; product_index: number | null }>, error: null }
+        : await db.from("publication_campaign_slots").select("id, campaign_id, weekday, local_time, product_index").eq("organization_id", organizationId).in("campaign_id", campIds);
+      revisar(slots.error, "slots");
 
+      const aprobadorDeLaOrg = (aprobadores.data ?? [])[0] as { contact_id: string } | undefined;
       const out: DestinoActivo[] = [];
       for (const d of destinos) {
         const g = (grupos.data ?? []).find((x: { id: string }) => x.id === d.group_id) as
           | { group_chat_id: string; conversation_id: string | null; enabled: boolean }
           | undefined;
         if (!g) continue;
-        const ap = (aprobadores.data ?? []).find((a: { destination_id: string }) => a.destination_id === d.id) as { contact_id: string } | undefined;
         let aprobador: DestinoActivo["aprobador"] = null;
-        if (ap) {
+        if (aprobadorDeLaOrg) {
           const { data: conv, error: e } = await db
             .from("conversations")
             .select("id")
             .eq("organization_id", organizationId)
-            .eq("contact_id", ap.contact_id)
+            .eq("contact_id", aprobadorDeLaOrg.contact_id)
             .eq("channel_session_id", d.channel_session_id)
             .eq("is_group", false)
             .order("created_at", { ascending: false })
             .limit(1)
             .maybeSingle();
           revisar(e, "conversacion_del_aprobador");
-          aprobador = { contactId: ap.contact_id, conversationId: (conv as { id: string } | null)?.id ?? null };
+          aprobador = { contactId: aprobadorDeLaOrg.contact_id, conversationId: (conv as { id: string } | null)?.id ?? null };
+        }
+        // La grade del grupo es DERIVADA: un horario por cada horario de cada campaña que lo alcanza.
+        const horarios: SlotDeDestino[] = [];
+        for (const t of (targets.data ?? []) as Array<{ campaign_id: string; destination_id: string; list_ref: string | null; position: number }>) {
+          if (t.destination_id !== d.id) continue;
+          const c = camps.find((x) => x.id === t.campaign_id);
+          if (!c) continue;
+          for (const sl of (slots.data ?? []).filter((x) => x.campaign_id === c.id)) {
+            horarios.push({
+              id: sl.id,
+              weekday: sl.weekday,
+              local_time: sl.local_time,
+              enabled: !c.paused,
+              offset_minutes: t.position * c.stagger_minutes,
+              content_type: c.content_type,
+              product_index: sl.product_index,
+              list_ref: t.list_ref,
+              format: c.format,
+              approval_mode: c.approval_mode,
+              campaign_id: c.id,
+              source_id: c.source_id,
+              header_text: c.header_text,
+              footer_text: c.footer_text,
+            });
+          }
         }
         out.push({
           id: d.id,
@@ -98,9 +134,8 @@ export function crearRepo(db: SupabaseClient): Repo {
           dailyCap: d.daily_cap,
           timezone: d.timezone,
           paused: d.paused,
-          sourceId: d.source_id,
           group: { chatId: g.group_chat_id, conversationId: g.conversation_id, enabled: g.enabled },
-          slots: ((slots.data ?? []) as Array<SlotDeDestino & { destination_id: string }>).filter((s) => s.destination_id === d.id),
+          slots: horarios,
           aprobador,
         });
       }
@@ -113,7 +148,7 @@ export function crearRepo(db: SupabaseClient): Repo {
         .insert({
           organization_id: c.organizationId,
           destination_id: c.destinationId,
-          slot_id: c.slotId,
+          campaign_slot_id: c.slotId,
           local_date: c.localDate,
           scheduled_for: c.scheduledFor.toISOString(),
         })
@@ -132,6 +167,25 @@ export function crearRepo(db: SupabaseClient): Repo {
         .in("state", ["preparing", "awaiting_approval", "approved"]);
       revisar(error, "corridas_abiertas");
       return ((data ?? []) as FilaDeCorrida[]).map(aCorrida);
+    },
+
+    async vistaPreviaDeHermana({ slotId, localDate, lista, exceptoCorridaId, channelSessionId }) {
+      const { data, error } = await db
+        .from("publication_runs")
+        .select("id, preview_message_id, content, destination_id")
+        .eq("campaign_slot_id", slotId)
+        .eq("local_date", localDate)
+        .neq("id", exceptoCorridaId)
+        .not("preview_message_id", "is", null);
+      revisar(error, "hermanas");
+      const filas = (data ?? []) as Array<{ preview_message_id: string; content: { origem?: { lista?: string | null } } | null; destination_id: string }>;
+      if (filas.length === 0) return null;
+      // Solo cuenta la que salió por el mismo número (la respuesta se lee en el chat de ese número).
+      const { data: ds, error: e2 } = await db.from("publication_destinations").select("id").eq("channel_session_id", channelSessionId).in("id", filas.map((f) => f.destination_id));
+      revisar(e2, "hermanas_destinos");
+      const mismoNumero = new Set((ds ?? []).map((x: { id: string }) => x.id));
+      const igual = filas.find((f) => mismoNumero.has(f.destination_id) && (f.content?.origem?.lista ?? null) === lista);
+      return igual?.preview_message_id ?? null;
     },
 
     async cambiarEstado(id, desde, parche) {

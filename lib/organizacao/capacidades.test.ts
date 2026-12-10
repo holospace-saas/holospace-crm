@@ -157,4 +157,11 @@ describe("capacidadesDaOrganizacao — o tronco entra pela mesma leitura (#1290)
     const { db } = dbQueDevolve({ data: null, error: { message: "boom" } }, [], true);
     await expect(capacidadesDaOrganizacao(db, "org-1")).resolves.toEqual([]);
   });
+
+  it("publicaciones: só o booleano true em settings.publicaciones.enabled liga; o resto é desligado", () => {
+    expect(capacidadesLigadas({ publicaciones: { enabled: true } }, [])).toEqual(["publicaciones"]);
+    for (const settings of [{}, null, { publicaciones: {} }, { publicaciones: { enabled: "true" } }, { publicaciones: { enabled: 1 } }]) {
+      expect(capacidadesLigadas(settings, [])).toEqual([]);
+    }
+  });
 });

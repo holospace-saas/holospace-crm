@@ -12,6 +12,8 @@ export interface SlotDaGrade {
   /** `HH:MM` ou `HH:MM:SS`, como o Postgres devolve o `time`. */
   local_time: string;
   enabled: boolean;
+  /** Minutos que se corre la hora de este grupo respecto de la campaña (envío escalonado). */
+  offset_minutes?: number;
 }
 
 export interface FechaLocal {
@@ -74,7 +76,7 @@ export function corridasDoDia(slots: readonly SlotDaGrade[], f: FechaLocal, time
     if (!s.enabled || s.weekday !== dia) continue;
     const instante = instanteDoSlot(f, s.local_time, timezone);
     if (!instante) continue;
-    out.push({ slotId: s.id, localDate: fechaLocalComoTexto(f), scheduledFor: instante });
+    out.push({ slotId: s.id, localDate: fechaLocalComoTexto(f), scheduledFor: new Date(instante.getTime() + (s.offset_minutes ?? 0) * 60_000) });
   }
   return out.sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime());
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -11,42 +11,84 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/hooks/i18n/useT";
 
-type Slot = {
-  weekday: number;
-  local_time: string;
-  content_type: "price_list_general" | "picks_list" | "product_n";
-  product_index: number | null;
-  list_ref: string | null;
-  format: "text" | "image" | "reel";
+type Traductor = ReturnType<typeof useT>;
+type Tipo = "price_list_general" | "picks_list" | "product_n";
+type Formato = "text" | "image" | "reel";
+
+type Horario = { weekday: number; local_time: string; product_index: number | null };
+type Campana = {
+  id: string;
+  name: string;
+  source_id: string | null;
+  content_type: Tipo;
+  format: Formato;
+  header_text: string | null;
+  footer_text: string | null;
   approval_mode: "manual" | "auto";
-  enabled: boolean;
+  stagger_minutes: number;
+  paused: boolean;
+  slots: Horario[];
+  targets: Array<{ destination_id: string; list_ref: string | null }>;
 };
 type Destino = {
   id: string;
   name: string;
   daily_cap: number;
   paused: boolean;
-  source_id: string | null;
   group: { subject: string | null } | null;
-  slots: Slot[];
+  campaigns: Array<{ id: string; name: string; paused: boolean; slots: Horario[] }>;
 };
-type Corrida = { id: string; destination_id: string; local_date: string; scheduled_for: string; state: string; state_reason: string | null };
-type Grupo = { id: string; subject: string | null };
-type Fuente = { id: string; name: string };
+type Corrida = {
+  id: string;
+  destination_id: string;
+  campaign_slot_id: string | null;
+  campaign_name?: string;
+  local_date: string;
+  scheduled_for: string;
+  state: string;
+  state_reason: string | null;
+  content: { texto?: string; formato?: string; arquivos?: unknown[]; origem?: { lista?: string | null } } | null;
+};
+type GrupoLibre = { id: string; subject: string | null };
+type Fuente = { id: string; name: string; base_url: string };
 type Aprobador = { id: string; contact_id: string; contacts: { name: string | null; display_name: string | null } | null };
 type Lista = { ref: string; nombre: string };
+type Contacto = { id: string; display_name?: string | null; name?: string | null };
 
-type Traductor = ReturnType<typeof useT>;
+type Borrador = {
+  id: string | null;
+  name: string;
+  source_id: string;
+  content_type: Tipo;
+  format: Formato;
+  header_text: string;
+  footer_text: string;
+  approval_mode: "manual" | "auto";
+  stagger_minutes: number;
+  paused: boolean;
+  dias: number[];
+  horas: Array<{ time: string; product: number }>;
+  destinos: Record<string, string>; // destination_id -> list_ref ("" = sin lista)
+};
+
+const seletor = "h-9 rounded-md border border-input bg-background px-2 text-sm";
+
+async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(url, { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
+  const j = (await r.json().catch(() => null)) as { data?: T; error?: { code?: string; message?: string } } | null;
+  if (!r.ok) throw new Error(j?.error?.code ?? "erro");
+  return j?.data as T;
+}
 
 function nombreDelDia(t: Traductor, n: number): string {
   switch (n) {
-    case 1: return t("Segunda");
-    case 2: return t("Terça");
-    case 3: return t("Quarta");
-    case 4: return t("Quinta");
-    case 5: return t("Sexta");
-    case 6: return t("Sábado");
-    default: return t("Domingo");
+    case 1: return t("Seg");
+    case 2: return t("Ter");
+    case 3: return t("Qua");
+    case 4: return t("Qui");
+    case 5: return t("Sex");
+    case 6: return t("Sáb");
+    default: return t("Dom");
   }
 }
 
@@ -60,332 +102,494 @@ function nombreDelEstado(t: Traductor, estado: string): string {
     case "sending": return t("Enviando");
     case "sent": return t("Enviada");
     case "failed": return t("Falhou");
-    default: return estado;
+    default: return t("Pulada");
   }
 }
 
-function normalizar(s: Slot): Slot {
+function nombreDelTipo(t: Traductor, tipo: Tipo): string {
+  if (tipo === "price_list_general") return t("Lista de preços");
+  if (tipo === "picks_list") return t("As 6 da semana");
+  return t("Produto da semana");
+}
+
+function nombreDelFormato(t: Traductor, f: Formato): string {
+  if (f === "text") return t("Texto");
+  if (f === "image") return t("Imagem (post)");
+  return t("Reel (vídeo)");
+}
+
+const hhmm = (v: string) => String(v).slice(0, 5);
+
+function borradorVacio(): Borrador {
+  return { id: null, name: "", source_id: "", content_type: "picks_list", format: "text", header_text: "", footer_text: "", approval_mode: "manual", stagger_minutes: 5, paused: false, dias: [1, 3, 5], horas: [{ time: "10:00", product: 1 }], destinos: {} };
+}
+
+function aBorrador(c: Campana): Borrador {
+  const dias = [...new Set(c.slots.map((s) => s.weekday))].sort();
+  const horas = [...new Map(c.slots.map((s) => [hhmm(s.local_time), s.product_index ?? 1])).entries()].map(([time, product]) => ({ time, product }));
   return {
-    weekday: s.weekday,
-    local_time: String(s.local_time).slice(0, 5),
-    content_type: s.content_type,
-    product_index: s.product_index,
-    list_ref: s.list_ref,
-    format: s.format,
-    approval_mode: s.approval_mode,
-    enabled: s.enabled,
+    id: c.id, name: c.name, source_id: c.source_id ?? "", content_type: c.content_type, format: c.format,
+    header_text: c.header_text ?? "", footer_text: c.footer_text ?? "", approval_mode: c.approval_mode,
+    stagger_minutes: c.stagger_minutes, paused: c.paused, dias, horas,
+    destinos: Object.fromEntries(c.targets.map((x) => [x.destination_id, x.list_ref ?? ""])),
   };
 }
 
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
-  const j = (await r.json().catch(() => null)) as { data?: T; error?: { message?: string } } | null;
-  if (!r.ok) throw new Error(j?.error?.message ?? "erro");
-  return j?.data as T;
-}
-
-const seletor = "h-9 rounded-md border border-input bg-background px-2 text-sm";
-
-export function PanelDePublicaciones({ funcionActiva, podeLigar }: { funcionActiva: boolean; podeLigar: boolean }) {
+export function PanelDePublicaciones({ podeCriarFonte }: { podeCriarFonte: boolean }) {
   const t = useT();
-  const [ativa, setAtiva] = useState(funcionActiva);
+  const [tab, setTab] = useState<"hoy" | "camp" | "grupos" | "config">("hoy");
+  const [campanas, setCampanas] = useState<Campana[]>([]);
   const [destinos, setDestinos] = useState<Destino[]>([]);
   const [corridas, setCorridas] = useState<Corrida[]>([]);
-  const [grupos, setGrupos] = useState<Grupo[]>([]);
+  const [libres, setLibres] = useState<GrupoLibre[]>([]);
   const [fuentes, setFuentes] = useState<Fuente[]>([]);
-  const [erro, setErro] = useState<string | null>(null);
+  const [aprobadores, setAprobadores] = useState<Aprobador[]>([]);
+  const [erro, setErro] = useState(false);
 
   const recarregar = useCallback(async () => {
     try {
-      const [d, c, g, f] = await Promise.all([
+      const [ca, d, co, l, f, ap] = await Promise.all([
+        api<Campana[]>("/api/v1/publicaciones/campanas"),
         api<Destino[]>("/api/v1/publicaciones/destinos"),
         api<Corrida[]>("/api/v1/publicaciones/corridas?dias=7"),
-        api<Grupo[]>("/api/v1/publicaciones/grupos"),
+        api<GrupoLibre[]>("/api/v1/publicaciones/grupos"),
         api<Fuente[]>("/api/v1/publicaciones/fuentes"),
+        api<Aprobador[]>("/api/v1/publicaciones/aprobadores"),
       ]);
-      setDestinos(d);
-      setCorridas(c);
-      setGrupos(g);
-      setFuentes(f);
-      setErro(null);
+      setCampanas(ca); setDestinos(d); setCorridas(co); setLibres(l); setFuentes(f); setAprobadores(ap);
+      setErro(false);
     } catch {
-      setErro(t("Não foi possível carregar as publicações."));
+      setErro(true);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     void recarregar();
   }, [recarregar]);
 
-  async function alternarFuncao(v: boolean) {
-    try {
-      await api("/api/v1/publicaciones/funcion", { method: "PUT", body: JSON.stringify({ enabled: v }) });
-      setAtiva(v);
-    } catch {
-      toast.error(t("Não foi possível salvar."));
-    }
-  }
+  const pasos = [
+    { ok: fuentes.length > 0, texto: t("Conectar a fonte de conteúdo") },
+    { ok: destinos.length > 0, texto: t("Adicionar um grupo") },
+    { ok: aprobadores.length > 0, texto: t("Escolher quem aprova") },
+    { ok: campanas.length > 0, texto: t("Criar uma campanha") },
+  ];
+  const faltan = pasos.filter((p) => !p.ok).length;
 
-  async function resolver(id: string, decision: "aprobar" | "rechazar") {
-    try {
-      await api(`/api/v1/publicaciones/corridas/${id}`, { method: "POST", body: JSON.stringify({ decision }) });
-      toast.success(decision === "aprobar" ? t("Aprovada.") : t("Rejeitada."));
-    } catch {
-      toast.error(t("Essa publicação já não está esperando aprovação."));
-    }
-    void recarregar();
-  }
-
-  const nomeDe = (id: string) => destinos.find((d) => d.id === id)?.name ?? "";
+  const pestana = (id: typeof tab, rotulo: string) => (
+    <button
+      key={id}
+      onClick={() => setTab(id)}
+      className={`border-b-2 px-4 py-2 text-sm ${tab === id ? "border-primary font-semibold" : "border-transparent text-muted-foreground"}`}
+    >
+      {rotulo}
+    </button>
+  );
 
   return (
-    <div className="space-y-6 p-6">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight">{t("Publicações em grupos")}</h1>
-          <p className="text-sm text-muted-foreground">
-            {t("Promoções programadas para grupos de WhatsApp, aprovadas antes de sair. Preços sim, estoque nunca.")}
-          </p>
-        </div>
-        {podeLigar && (
-          <div className="flex items-center gap-2">
-            <Switch checked={ativa} onCheckedChange={(v) => void alternarFuncao(v)} id="funcao" />
-            <Label htmlFor="funcao">{t("Função ligada")}</Label>
-          </div>
-        )}
+    <div className="space-y-5 p-6">
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight">{t("Publicações em grupos")}</h1>
+        <p className="text-sm text-muted-foreground">{t("Promoções programadas para grupos de WhatsApp, aprovadas antes de sair. Preços sim, estoque nunca.")}</p>
       </header>
-
-      {erro && <p className="text-sm text-destructive">{erro}</p>}
-      {!ativa && <p className="text-sm text-muted-foreground">{t("Ligue a função para que as publicações comecem a ser preparadas.")}</p>}
-
-      <section className="space-y-2">
-        <h2 className="text-lg font-medium">{t("Últimos 7 dias")}</h2>
-        {corridas.length === 0 && <p className="text-sm text-muted-foreground">{t("Ainda não há publicações.")}</p>}
-        {corridas.map((c) => (
-          <Card key={c.id} className="flex items-center justify-between gap-3 p-3">
-            <div className="min-w-0 text-sm">
-              <div className="font-medium">{nomeDe(c.destination_id)}</div>
-              <div className="text-muted-foreground">{new Date(c.scheduled_for).toLocaleString()}</div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge variant={c.state === "failed" ? "warning" : "neutral"}>{nombreDelEstado(t, c.state)}</Badge>
-              {c.state === "awaiting_approval" && (
-                <>
-                  <Button size="sm" onClick={() => void resolver(c.id, "aprobar")}>{t("Aprovar")}</Button>
-                  <Button size="sm" variant="outline" onClick={() => void resolver(c.id, "rechazar")}>{t("Rejeitar")}</Button>
-                </>
-              )}
-            </div>
-          </Card>
-        ))}
-      </section>
-
-      <section className="space-y-3">
-        <h2 className="text-lg font-medium">{t("Grupos de destino")}</h2>
-        {destinos.map((d) => (
-          <TarjetaDeDestino key={d.id} destino={d} onCambio={() => void recarregar()} />
-        ))}
-        <NuevoDestino grupos={grupos} fuentes={fuentes} onCreado={() => void recarregar()} />
-      </section>
+      {erro && <p className="text-sm text-destructive">{t("Não foi possível carregar as publicações.")}</p>}
+      {faltan > 0 && (
+        <Card className="space-y-1 p-3 text-sm">
+          <div className="font-medium">{t("Primeiros passos")}</div>
+          {pasos.map((p) => (
+            <div key={p.texto} className={p.ok ? "text-muted-foreground" : ""}>{p.ok ? "✓ " : "○ "}{p.texto}</div>
+          ))}
+        </Card>
+      )}
+      <div className="flex flex-wrap gap-1 border-b">
+        {pestana("hoy", t("Hoje"))}
+        {pestana("camp", t("Campanhas"))}
+        {pestana("grupos", t("Grupos"))}
+        {pestana("config", t("Configuração"))}
+      </div>
+      {tab === "hoy" && <Hoy corridas={corridas} destinos={destinos} onCambio={() => void recarregar()} />}
+      {tab === "camp" && <Campanas campanas={campanas} destinos={destinos} fuentes={fuentes} onCambio={() => void recarregar()} />}
+      {tab === "grupos" && <Grupos destinos={destinos} libres={libres} onCambio={() => void recarregar()} />}
+      {tab === "config" && <Configuracion fuentes={fuentes} aprobadores={aprobadores} podeCriarFonte={podeCriarFonte} onCambio={() => void recarregar()} />}
     </div>
   );
 }
 
-function NuevoDestino({ grupos, fuentes, onCreado }: { grupos: Grupo[]; fuentes: Fuente[]; onCreado: () => void }) {
+function Hoy({ corridas, destinos, onCambio }: { corridas: Corrida[]; destinos: Destino[]; onCambio: () => void }) {
   const t = useT();
-  const [grupo, setGrupo] = useState("");
-  const [fuente, setFuente] = useState("");
-  const [nombre, setNombre] = useState("");
-
-  if (grupos.length === 0) {
-    return <p className="text-sm text-muted-foreground">{t("Para adicionar um grupo, ligue-o antes em Conexões › Grupos.")}</p>;
-  }
-  async function criar() {
-    try {
-      await api("/api/v1/publicaciones/destinos", {
-        method: "POST",
-        body: JSON.stringify({ group_id: grupo, source_id: fuente || null, name: nombre || grupos.find((g) => g.id === grupo)?.subject || "Grupo" }),
-      });
-      setGrupo("");
-      setNombre("");
-      onCreado();
-    } catch {
-      toast.error(t("Não foi possível salvar."));
+  const nombreDelGrupo = (id: string) => destinos.find((d) => d.id === id)?.name ?? "";
+  // Una tarjeta por campaña, horario y día: la aprobación vale para todos los grupos con el mismo contenido.
+  const tarjetas = useMemo(() => {
+    const m = new Map<string, Corrida[]>();
+    for (const c of corridas) {
+      const k = `${c.campaign_slot_id ?? c.id}|${c.local_date}|${c.content?.origem?.lista ?? ""}`;
+      m.set(k, [...(m.get(k) ?? []), c]);
     }
+    return [...m.values()].sort((a, b) => (a[0]?.scheduled_for ?? "").localeCompare(b[0]?.scheduled_for ?? "")).reverse();
+  }, [corridas]);
+
+  async function resolver(ids: string[], decision: "aprobar" | "rechazar") {
+    let fallo = false;
+    for (const id of ids) {
+      try {
+        await api(`/api/v1/publicaciones/corridas/${id}`, { method: "POST", body: JSON.stringify({ decision }) });
+      } catch {
+        fallo = true;
+      }
+    }
+    if (fallo) toast.error(t("Alguma publicação já não estava esperando aprovação."));
+    else toast.success(decision === "aprobar" ? t("Aprovada.") : t("Rejeitada."));
+    onCambio();
   }
+
+  if (tarjetas.length === 0) return <p className="text-sm text-muted-foreground">{t("Ainda não há publicações.")}</p>;
   return (
-    <Card className="flex flex-wrap items-end gap-2 p-3">
-      <div className="space-y-1">
-        <Label>{t("Grupo")}</Label>
-        <select className={seletor} value={grupo} onChange={(e) => setGrupo(e.target.value)}>
-          <option value="">{t("Escolher…")}</option>
-          {grupos.map((g) => (
-            <option key={g.id} value={g.id}>{g.subject ?? g.id}</option>
-          ))}
-        </select>
-      </div>
-      <div className="space-y-1">
-        <Label>{t("Fonte de conteúdo")}</Label>
-        <select className={seletor} value={fuente} onChange={(e) => setFuente(e.target.value)}>
-          <option value="">{t("Sem fonte")}</option>
-          {fuentes.map((f) => (
-            <option key={f.id} value={f.id}>{f.name}</option>
-          ))}
-        </select>
-      </div>
-      <div className="space-y-1">
-        <Label>{t("Nome")}</Label>
-        <Input value={nombre} onChange={(e) => setNombre(e.target.value)} />
-      </div>
-      <Button disabled={!grupo} onClick={() => void criar()}>{t("Adicionar grupo")}</Button>
-    </Card>
+    <div className="space-y-3">
+      {tarjetas.map((grupo) => {
+        const c = grupo[0]!;
+        const pendientes = grupo.filter((x) => x.state === "awaiting_approval").map((x) => x.id);
+        return (
+          <Card key={c.id} className="space-y-2 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-medium">{c.campaign_name ?? ""} · {new Date(c.scheduled_for).toLocaleString()}</div>
+              <Badge variant={c.state === "failed" ? "warning" : "neutral"}>{nombreDelEstado(t, c.state)}</Badge>
+            </div>
+            <div className="text-sm text-muted-foreground">{grupo.map((x) => `${nombreDelGrupo(x.destination_id)} (${nombreDelEstado(t, x.state)})`).join(" · ")}</div>
+            {c.content?.texto && <pre className="whitespace-pre-wrap rounded-md bg-muted p-3 text-sm">{c.content.texto}</pre>}
+            {c.content?.formato && c.content.formato !== "text" && <div className="text-sm text-muted-foreground">{c.content.formato === "image" ? t("Imagem") : t("Vídeo")} · {(c.content.arquivos ?? []).length}</div>}
+            {pendientes.length > 0 && (
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => void resolver(pendientes, "aprobar")}>{t("Aprovar para todos os grupos")}</Button>
+                <Button size="sm" variant="outline" onClick={() => void resolver(pendientes, "rechazar")}>{t("Rejeitar")}</Button>
+              </div>
+            )}
+          </Card>
+        );
+      })}
+    </div>
   );
 }
 
-function TarjetaDeDestino({ destino, onCambio }: { destino: Destino; onCambio: () => void }) {
+function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana[]; destinos: Destino[]; fuentes: Fuente[]; onCambio: () => void }) {
   const t = useT();
-  const [slots, setSlots] = useState<Slot[]>(destino.slots.map(normalizar));
-  const [aprobadores, setAprobadores] = useState<Aprobador[]>([]);
+  const [b, setB] = useState<Borrador | null>(null);
   const [listas, setListas] = useState<Lista[]>([]);
-  const [contacto, setContacto] = useState("");
-  const [cap, setCap] = useState(String(destino.daily_cap));
+  const fuente = b?.source_id;
 
   useEffect(() => {
-    void api<Aprobador[]>(`/api/v1/publicaciones/destinos/${destino.id}/aprobadores`).then(setAprobadores).catch(() => undefined);
-    if (destino.source_id) {
-      void api<{ listas: Lista[] }>(`/api/v1/publicaciones/fuentes/${destino.source_id}/manifiesto`)
-        .then((m) => setListas(m.listas))
-        .catch(() => undefined);
-    }
-  }, [destino.id, destino.source_id]);
+    setListas([]);
+    if (!fuente) return;
+    void api<{ listas: Lista[] }>(`/api/v1/publicaciones/fuentes/${fuente}/manifiesto`).then((m) => setListas(m.listas)).catch(() => undefined);
+  }, [fuente]);
 
-  async function parche(c: Record<string, unknown>) {
+  async function guardar() {
+    if (!b) return;
+    const slots = b.dias.flatMap((d) => b.horas.map((h) => ({ weekday: d, local_time: h.time, product_index: b.content_type === "product_n" ? h.product : null })));
+    const cuerpo = {
+      name: b.name, source_id: b.source_id || null, content_type: b.content_type,
+      format: b.content_type === "price_list_general" ? "text" : b.format,
+      header_text: b.header_text, footer_text: b.footer_text, approval_mode: b.approval_mode,
+      stagger_minutes: b.stagger_minutes, paused: b.paused, slots,
+      targets: Object.entries(b.destinos).map(([destination_id, list_ref]) => ({ destination_id, list_ref: list_ref || null })),
+    };
     try {
-      await api(`/api/v1/publicaciones/destinos/${destino.id}`, { method: "PATCH", body: JSON.stringify(c) });
+      await api(b.id ? `/api/v1/publicaciones/campanas/${b.id}` : "/api/v1/publicaciones/campanas", { method: b.id ? "PUT" : "POST", body: JSON.stringify(cuerpo) });
+      toast.success(t("Campanha salva."));
+      setB(null);
+      onCambio();
+    } catch (e) {
+      toast.error(e instanceof Error && e.message === "horario_ocupado" ? t("Um grupo já recebe outra campanha nesse dia e horário.") : t("A campanha tem algum erro. Revise nome, horários, grupos e listas."));
+    }
+  }
+  async function pausar(c: Campana) {
+    try {
+      await api(`/api/v1/publicaciones/campanas/${c.id}`, { method: "PATCH", body: JSON.stringify({ paused: !c.paused }) });
       onCambio();
     } catch {
       toast.error(t("Não foi possível salvar."));
     }
   }
-  async function guardarGrade() {
+  async function eliminar(c: Campana) {
     try {
-      await api(`/api/v1/publicaciones/destinos/${destino.id}/grade`, { method: "PUT", body: JSON.stringify({ slots }) });
-      toast.success(t("Grade salva."));
+      await api(`/api/v1/publicaciones/campanas/${c.id}`, { method: "DELETE" });
+      setB(null);
       onCambio();
     } catch {
-      toast.error(t("A grade tem algum erro. Revise horários repetidos e listas."));
+      toast.error(t("Não foi possível salvar."));
     }
   }
-  async function agregarAprobador() {
+  const set = (c: Partial<Borrador>) => setB((x) => (x ? { ...x, ...c } : x));
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">{t("Uma campanha é o que se publica, quando e em quais grupos.")}</p>
+        <Button onClick={() => setB(borradorVacio())}>{t("Nova campanha")}</Button>
+      </div>
+      <div className="grid gap-3 md:grid-cols-3">
+        {campanas.map((c) => (
+          <Card key={c.id} className="space-y-1 p-4">
+            <div className="flex items-center justify-between gap-2"><b>{c.name}</b><Badge variant={c.paused ? "warning" : "success"}>{c.paused ? t("Em pausa") : t("Ativa")}</Badge></div>
+            <div className="text-sm text-muted-foreground">{nombreDelTipo(t, c.content_type)} · {nombreDelFormato(t, c.format)}</div>
+            <div className="text-sm text-muted-foreground">{[...new Set(c.slots.map((s) => hhmm(s.local_time)))].join(", ")} · {c.targets.length} {t("grupos")}</div>
+            <div className="flex gap-2 pt-1">
+              <Button size="sm" variant="outline" onClick={() => setB(aBorrador(c))}>{t("Editar")}</Button>
+              <Button size="sm" variant="ghost" onClick={() => void pausar(c)}>{c.paused ? t("Retomar") : t("Pausar")}</Button>
+            </div>
+          </Card>
+        ))}
+      </div>
+      {b && (
+        <Card className="space-y-5 p-5">
+          <div className="text-lg font-semibold">{b.id ? t("Editar campanha") : t("Nova campanha")}</div>
+          <div className="space-y-2">
+            <Label>{t("Nome")}</Label>
+            <Input value={b.name} onChange={(e) => set({ name: e.target.value })} />
+          </div>
+          <div className="space-y-2">
+            <div className="font-medium">{t("1. O que se publica")}</div>
+            <div className="flex flex-wrap gap-2">
+              <select className={seletor} value={b.content_type} onChange={(e) => set({ content_type: e.target.value as Tipo, format: e.target.value === "price_list_general" ? "text" : b.format })}>
+                <option value="price_list_general">{t("Lista de preços")}</option>
+                <option value="picks_list">{t("As 6 da semana")}</option>
+                <option value="product_n">{t("Produto da semana")}</option>
+              </select>
+              <select className={seletor} value={b.format} disabled={b.content_type === "price_list_general"} onChange={(e) => set({ format: e.target.value as Formato })}>
+                <option value="text">{t("Texto")}</option>
+                <option value="image">{t("Imagem (post)")}</option>
+                <option value="reel">{t("Reel (vídeo)")}</option>
+              </select>
+              <select className={seletor} value={b.source_id} onChange={(e) => set({ source_id: e.target.value })}>
+                <option value="">{t("Escolher fonte…")}</option>
+                {fuentes.map((f) => (<option key={f.id} value={f.id}>{f.name}</option>))}
+              </select>
+            </div>
+            <Label>{t("Mensagem de cabeçalho (opcional)")}</Label>
+            <Input value={b.header_text} onChange={(e) => set({ header_text: e.target.value })} />
+            <Label>{t("Mensagem de rodapé (opcional)")}</Label>
+            <Input value={b.footer_text} onChange={(e) => set({ footer_text: e.target.value })} />
+            <p className="text-xs text-muted-foreground">{t("Em imagem e vídeo, cabeçalho e rodapé saem juntos como legenda do arquivo.")}</p>
+          </div>
+          <div className="space-y-2">
+            <div className="font-medium">{t("2. Quando")}</div>
+            <div className="flex flex-wrap gap-1">
+              {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                <Button key={n} size="sm" variant={b.dias.includes(n) ? "default" : "outline"} onClick={() => set({ dias: b.dias.includes(n) ? b.dias.filter((x) => x !== n) : [...b.dias, n].sort() })}>{nombreDelDia(t, n)}</Button>
+              ))}
+            </div>
+            {b.horas.map((h, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <Input className="w-24" value={h.time} aria-label={t("Hora")} onChange={(e) => set({ horas: b.horas.map((x, j) => (j === i ? { ...x, time: e.target.value } : x)) })} />
+                {b.content_type === "product_n" && (
+                  <select className={seletor} value={h.product} aria-label={t("Produto")} onChange={(e) => set({ horas: b.horas.map((x, j) => (j === i ? { ...x, product: Number(e.target.value) } : x)) })}>
+                    {[1, 2, 3, 4, 5, 6].map((n) => (<option key={n} value={n}>{t("Produto")} {n}</option>))}
+                  </select>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => set({ horas: b.horas.filter((_, j) => j !== i) })}>{t("Retirar")}</Button>
+              </div>
+            ))}
+            <Button size="sm" variant="outline" onClick={() => set({ horas: [...b.horas, { time: "18:00", product: 1 }] })}>{t("Adicionar horário")}</Button>
+            <p className="text-xs text-muted-foreground">{t("Prepara-se 45 minutos antes. O horário é HH:MM, hora de Buenos Aires.")}</p>
+          </div>
+          <div className="space-y-2">
+            <div className="font-medium">{t("3. Em quais grupos")}</div>
+            {destinos.length === 0 && <p className="text-sm text-muted-foreground">{t("Adicione antes um grupo na aba Grupos.")}</p>}
+            {destinos.map((d) => {
+              const on = d.id in b.destinos;
+              return (
+                <div key={d.id} className="flex flex-wrap items-center gap-2">
+                  <Switch checked={on} aria-label={d.name} onCheckedChange={(v) => { const x = { ...b.destinos }; if (v) x[d.id] = ""; else delete x[d.id]; set({ destinos: x }); }} />
+                  <span className="w-48 text-sm">{d.name}</span>
+                  {on && b.content_type === "price_list_general" && (
+                    <select className={seletor} value={b.destinos[d.id] ?? ""} onChange={(e) => set({ destinos: { ...b.destinos, [d.id]: e.target.value } })}>
+                      <option value="">{t("Escolher lista…")}</option>
+                      {listas.map((l) => (<option key={l.ref} value={l.ref}>{l.nombre}</option>))}
+                    </select>
+                  )}
+                </div>
+              );
+            })}
+            <div className="flex items-center gap-2 text-sm">
+              <Label>{t("Minutos entre um grupo e outro")}</Label>
+              <Input className="w-16" value={String(b.stagger_minutes)} onChange={(e) => set({ stagger_minutes: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <div className="font-medium">{t("4. Aprovação")}</div>
+            <select className={seletor} value={b.approval_mode} onChange={(e) => set({ approval_mode: e.target.value as "manual" | "auto" })}>
+              <option value="manual">{t("Manual: aprova quem foi escolhido por WhatsApp")}</option>
+              <option value="auto">{t("Automática")}</option>
+            </select>
+            <p className="text-xs text-muted-foreground">{t("Uma só aprovação vale para todos os grupos com o mesmo conteúdo.")}</p>
+          </div>
+          <div className="flex gap-2">
+            <Button onClick={() => void guardar()}>{t("Salvar campanha")}</Button>
+            <Button variant="outline" onClick={() => setB(null)}>{t("Cancelar")}</Button>
+            {b.id && <Button variant="ghost" onClick={() => { const c = campanas.find((x) => x.id === b.id); if (c) void eliminar(c); }}>{t("Eliminar campanha")}</Button>}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function Grupos({ destinos, libres, onCambio }: { destinos: Destino[]; libres: GrupoLibre[]; onCambio: () => void }) {
+  const t = useT();
+  const [abierto, setAbierto] = useState(false);
+
+  async function agregar(g: GrupoLibre) {
     try {
-      await api(`/api/v1/publicaciones/destinos/${destino.id}/aprobadores`, { method: "POST", body: JSON.stringify({ contact_id: contacto.trim() }) });
-      setContacto("");
-      setAprobadores(await api<Aprobador[]>(`/api/v1/publicaciones/destinos/${destino.id}/aprobadores`));
+      await api("/api/v1/publicaciones/destinos", { method: "POST", body: JSON.stringify({ group_id: g.id, name: g.subject ?? "Grupo" }) });
+      onCambio();
+    } catch {
+      toast.error(t("Não foi possível salvar."));
+    }
+  }
+  async function cambiar(d: Destino, c: Record<string, unknown>) {
+    try {
+      await api(`/api/v1/publicaciones/destinos/${d.id}`, { method: "PATCH", body: JSON.stringify(c) });
+      onCambio();
+    } catch {
+      toast.error(t("Não foi possível salvar."));
+    }
+  }
+  async function quitar(d: Destino) {
+    try {
+      await api(`/api/v1/publicaciones/destinos/${d.id}`, { method: "DELETE" });
+      onCambio();
+    } catch {
+      toast.error(t("Não foi possível salvar."));
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="max-w-2xl text-sm text-muted-foreground">{t("São os grupos de WhatsApp em que o número conectado está e que você escolheu para publicar. Os grupos não se criam aqui: criam-se no WhatsApp e se ligam em Conexões › Grupos.")}</p>
+        <Button onClick={() => setAbierto(!abierto)}>{t("Adicionar grupo")}</Button>
+      </div>
+      {abierto && (
+        <Card className="space-y-2 p-4">
+          <div className="font-medium">{t("Grupos do seu número que ainda não usa para publicar")}</div>
+          {libres.length === 0 && <p className="text-sm text-muted-foreground">{t("Nenhum. Ligue o grupo em Conexões › Grupos para que apareça aqui.")}</p>}
+          {libres.map((g) => (
+            <div key={g.id} className="flex items-center justify-between gap-2 text-sm">
+              <span>{g.subject ?? g.id}</span>
+              <Button size="sm" variant="outline" onClick={() => void agregar(g)}>{t("Adicionar")}</Button>
+            </div>
+          ))}
+        </Card>
+      )}
+      <div className="grid gap-3 md:grid-cols-2">
+        {destinos.map((d) => (
+          <Card key={d.id} className="space-y-2 p-4">
+            <div className="flex items-center justify-between gap-2"><b>{d.name}</b><Badge variant={d.paused ? "warning" : "success"}>{d.paused ? t("Em pausa") : t("Ativo")}</Badge></div>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Label htmlFor={`cap-${d.id}`}>{t("Máximo por dia")}</Label>
+              <Input id={`cap-${d.id}`} className="w-16" defaultValue={String(d.daily_cap)} onBlur={(e) => Number(e.target.value) >= 1 && Number(e.target.value) !== d.daily_cap && void cambiar(d, { daily_cap: Number(e.target.value) })} />
+              <Button size="sm" variant="ghost" onClick={() => void cambiar(d, { paused: !d.paused })}>{d.paused ? t("Retomar") : t("Pausar")}</Button>
+              <Button size="sm" variant="ghost" onClick={() => void quitar(d)}>{t("Tirar de Publicações")}</Button>
+            </div>
+            <div className="text-xs text-muted-foreground">{t("Chega a este grupo (calculado a partir das campanhas)")}</div>
+            {d.campaigns.length === 0 && <div className="text-sm">{t("Nenhuma campanha ainda.")}</div>}
+            {d.campaigns.map((c) => (
+              <div key={c.id} className="text-sm">{c.name} · {c.slots.map((s) => `${nombreDelDia(t, s.weekday)} ${hhmm(s.local_time)}`).join(", ")}{c.paused ? ` (${t("Em pausa")})` : ""}</div>
+            ))}
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Configuracion({ fuentes, aprobadores, podeCriarFonte, onCambio }: { fuentes: Fuente[]; aprobadores: Aprobador[]; podeCriarFonte: boolean; onCambio: () => void }) {
+  const t = useT();
+  const [nombre, setNombre] = useState("");
+  const [url, setUrl] = useState("");
+  const [clave, setClave] = useState("");
+  const [busca, setBusca] = useState("");
+  const [encontrados, setEncontrados] = useState<Contacto[]>([]);
+
+  async function crearFuente() {
+    try {
+      await api("/api/v1/publicaciones/fuentes", { method: "POST", body: JSON.stringify({ name: nombre, base_url: url, api_key: clave }) });
+      setNombre(""); setUrl(""); setClave("");
+      onCambio();
+    } catch {
+      toast.error(t("Não foi possível salvar. Confira o endereço (https) e a chave."));
+    }
+  }
+  async function probar(f: Fuente) {
+    try {
+      const m = await api<{ listas: Lista[] }>(`/api/v1/publicaciones/fuentes/${f.id}/manifiesto`);
+      toast.success(`${t("Conectado")}: ${m.listas.length} ${t("listas")}`);
+    } catch {
+      toast.error(t("Não foi possível ler o site."));
+    }
+  }
+  async function buscar(texto: string) {
+    setBusca(texto);
+    if (texto.trim().length < 2) return setEncontrados([]);
+    try {
+      setEncontrados(await api<Contacto[]>(`/api/v1/contacts?search=${encodeURIComponent(texto.trim())}&limit=5`));
+    } catch {
+      setEncontrados([]);
+    }
+  }
+  async function agregar(c: Contacto) {
+    try {
+      await api("/api/v1/publicaciones/aprobadores", { method: "POST", body: JSON.stringify({ contact_id: c.id }) });
+      setBusca(""); setEncontrados([]);
+      onCambio();
     } catch {
       toast.error(t("Contato inválido ou já cadastrado."));
     }
   }
-  async function quitarAprobador(contactId: string) {
+  async function quitar(a: Aprobador) {
     try {
-      await api(`/api/v1/publicaciones/destinos/${destino.id}/aprobadores`, { method: "DELETE", body: JSON.stringify({ contact_id: contactId }) });
-      setAprobadores((a) => a.filter((x) => x.contact_id !== contactId));
+      await api("/api/v1/publicaciones/aprobadores", { method: "DELETE", body: JSON.stringify({ contact_id: a.contact_id }) });
+      onCambio();
     } catch {
       toast.error(t("Não foi possível salvar."));
     }
   }
-  const mudar = (i: number, c: Partial<Slot>) => setSlots((s) => s.map((x, j) => (j === i ? { ...x, ...c } : x)));
 
   return (
-    <Card className="space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="font-medium">{destino.name}</div>
-          <div className="text-sm text-muted-foreground">{destino.group?.subject}</div>
-        </div>
-        <div className="flex items-center gap-3">
-          <Label htmlFor={`cap-${destino.id}`}>{t("Máximo por dia")}</Label>
-          <Input id={`cap-${destino.id}`} className="w-16" value={cap} onChange={(e) => setCap(e.target.value)} onBlur={() => Number(cap) >= 1 && void parche({ daily_cap: Number(cap) })} />
-          <Switch checked={!destino.paused} onCheckedChange={(v) => void parche({ paused: !v })} aria-label={t("Ativo")} />
-          <span className="text-sm">{destino.paused ? t("Em pausa") : t("Ativo")}</span>
-        </div>
-      </div>
-
-      <div className="space-y-2">
-        <div className="text-sm font-medium">{t("Quem aprova pelo WhatsApp")}</div>
+    <div className="grid gap-4 md:grid-cols-2">
+      <Card className="space-y-3 p-4">
+        <div className="font-medium">{t("Fonte de conteúdo")}</div>
+        <p className="text-sm text-muted-foreground">{t("O site de onde saem listas, preços e peças (somente leitura).")}</p>
+        {fuentes.map((f) => (
+          <div key={f.id} className="flex items-center justify-between gap-2 text-sm"><span>{f.name} · {f.base_url}</span><Button size="sm" variant="outline" onClick={() => void probar(f)}>{t("Testar conexão")}</Button></div>
+        ))}
+        {podeCriarFonte && (
+          <div className="space-y-2">
+            <Input placeholder={t("Nome")} value={nombre} onChange={(e) => setNombre(e.target.value)} />
+            <Input placeholder="https://" value={url} onChange={(e) => setUrl(e.target.value)} />
+            <Input type="password" placeholder={t("Chave (guardada cifrada, não volta a aparecer)")} value={clave} onChange={(e) => setClave(e.target.value)} />
+            <Button size="sm" disabled={!nombre || !url || clave.length < 16} onClick={() => void crearFuente()}>{t("Conectar fonte")}</Button>
+          </div>
+        )}
+      </Card>
+      <Card className="space-y-3 p-4">
+        <div className="font-medium">{t("Quem aprova pelo WhatsApp")}</div>
         <div className="flex flex-wrap gap-2">
           {aprobadores.map((a) => (
-            <Badge key={a.id} variant="neutral">
-              {a.contacts?.display_name ?? a.contacts?.name ?? a.contact_id}
-              <button className="ml-2" onClick={() => void quitarAprobador(a.contact_id)} aria-label={t("Retirar")}>×</button>
-            </Badge>
+            <Badge key={a.id} variant="neutral">{a.contacts?.display_name ?? a.contacts?.name ?? a.contact_id}<button className="ml-2" onClick={() => void quitar(a)} aria-label={t("Retirar")}>×</button></Badge>
           ))}
         </div>
-        <div className="flex gap-2">
-          <Input placeholder={t("ID do contato")} value={contacto} onChange={(e) => setContacto(e.target.value)} />
-          <Button variant="outline" disabled={!contacto.trim()} onClick={() => void agregarAprobador()}>{t("Adicionar")}</Button>
-        </div>
-      </div>
-
-      <div className="space-y-2">
-        <div className="text-sm font-medium">{t("Grade semanal")}</div>
-        {slots.map((s, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-2">
-            <select className={seletor} value={s.weekday} onChange={(e) => mudar(i, { weekday: Number(e.target.value) })}>
-              {[1, 2, 3, 4, 5, 6, 7].map((n) => (
-                <option key={n} value={n}>{nombreDelDia(t, n)}</option>
-              ))}
-            </select>
-            <Input className="w-24" value={s.local_time} onChange={(e) => mudar(i, { local_time: e.target.value })} aria-label={t("Hora")} />
-            <select
-              className={seletor}
-              value={s.content_type}
-              onChange={(e) => {
-                const ct = e.target.value as Slot["content_type"];
-                mudar(i, { content_type: ct, product_index: ct === "product_n" ? 1 : null, format: ct === "price_list_general" ? "text" : s.format });
-              }}
-            >
-              <option value="price_list_general">{t("Lista de preços")}</option>
-              <option value="picks_list">{t("Lista das 6 da semana")}</option>
-              <option value="product_n">{t("Produto da semana")}</option>
-            </select>
-            {s.content_type === "product_n" && (
-              <select className={seletor} value={s.product_index ?? 1} onChange={(e) => mudar(i, { product_index: Number(e.target.value) })}>
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
-            )}
-            {s.content_type === "price_list_general" && (
-              <select className={seletor} value={s.list_ref ?? ""} onChange={(e) => mudar(i, { list_ref: e.target.value || null })}>
-                <option value="">{t("Escolher lista…")}</option>
-                {listas.map((l) => (
-                  <option key={l.ref} value={l.ref}>{l.nombre}</option>
-                ))}
-              </select>
-            )}
-            <select className={seletor} value={s.format} disabled={s.content_type === "price_list_general"} onChange={(e) => mudar(i, { format: e.target.value as Slot["format"] })}>
-              <option value="text">{t("Texto")}</option>
-              <option value="image">{t("Imagem")}</option>
-              <option value="reel">{t("Reel")}</option>
-            </select>
-            <select className={seletor} value={s.approval_mode} onChange={(e) => mudar(i, { approval_mode: e.target.value as Slot["approval_mode"] })}>
-              <option value="manual">{t("Aprovação manual")}</option>
-              <option value="auto">{t("Automática")}</option>
-            </select>
-            <Button variant="ghost" size="sm" onClick={() => setSlots((x) => x.filter((_, j) => j !== i))}>{t("Retirar")}</Button>
-          </div>
+        <Input placeholder={t("Buscar contato pelo nome…")} value={busca} onChange={(e) => void buscar(e.target.value)} />
+        {encontrados.map((c) => (
+          <div key={c.id} className="flex items-center justify-between gap-2 text-sm"><span>{c.display_name ?? c.name ?? c.id}</span><Button size="sm" variant="outline" onClick={() => void agregar(c)}>{t("Adicionar")}</Button></div>
         ))}
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setSlots((x) => [...x, { weekday: 1, local_time: "10:00", content_type: "picks_list", product_index: null, list_ref: null, format: "text", approval_mode: "manual", enabled: true }])}
-          >
-            {t("Adicionar horário")}
-          </Button>
-          <Button size="sm" onClick={() => void guardarGrade()}>{t("Salvar grade")}</Button>
-        </div>
-      </div>
-    </Card>
+        <p className="text-xs text-muted-foreground">{t("Quem aprova recebe a pré-visualização no próprio chat e responde citando-a com ok ou não.")}</p>
+      </Card>
+      <Card className="space-y-1 p-4 text-sm md:col-span-2">
+        <div className="font-medium">{t("Regras gerais")}</div>
+        <div>{t("Prepara-se 45 minutos antes do horário.")}</div>
+        <div>{t("Se ninguém aprovar a tempo, vence sem enviar.")}</div>
+        <div>{t("Horário permitido: 7:00 a 22:00.")}</div>
+        <div>{t("O máximo por dia vale por grupo e conta todas as campanhas e o que for enviado à mão.")}</div>
+      </Card>
+    </div>
   );
 }

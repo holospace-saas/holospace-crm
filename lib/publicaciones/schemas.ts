@@ -24,7 +24,6 @@ export const fuenteNuevaSchema = z
 export const destinoNuevoSchema = z
   .object({
     group_id: z.string().uuid(),
-    source_id: z.string().uuid().nullable().default(null),
     name: nome,
     daily_cap: z.number().int().min(1).max(20).default(5),
     timezone: z.string().min(3).max(64).default("America/Argentina/Buenos_Aires"),
@@ -43,53 +42,82 @@ export const destinoCambioSchema = z
     name: nome.optional(),
     daily_cap: z.number().int().min(1).max(20).optional(),
     paused: z.boolean().optional(),
-    source_id: z.string().uuid().nullable().optional(),
   })
   .strict()
   .refine((c) => Object.keys(c).length > 0, "No hay nada para cambiar.");
 
 const horaLocal = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Hora HH:MM.");
+const mensaje = z
+  .string()
+  .max(500)
+  .nullable()
+  .default(null)
+  .transform((v) => (v === null || v.trim() === "" ? null : v.trim()));
 
-export const slotSchema = z
+const horarioSchema = z
   .object({
     weekday: z.number().int().min(1).max(7),
     local_time: horaLocal,
-    content_type: z.enum(TIPOS_DE_CONTEUDO),
     product_index: z.number().int().min(1).max(6).nullable().default(null),
+  })
+  .strict();
+
+const destinoDeCampanaSchema = z
+  .object({
+    destination_id: z.string().uuid(),
     list_ref: z.string().trim().min(1).max(200).nullable().default(null),
+  })
+  .strict();
+
+/**
+ * Una CAMPAÑA: qué se publica, cuándo y en qué grupos. Reemplaza la definición completa
+ * (horarios y grupos incluidos) en cada guardado.
+ */
+export const campanaSchema = z
+  .object({
+    name: nome,
+    source_id: z.string().uuid().nullable().default(null),
+    content_type: z.enum(TIPOS_DE_CONTEUDO),
     format: z.enum(FORMATOS).default("text"),
+    header_text: mensaje,
+    footer_text: mensaje,
     approval_mode: z.enum(["manual", "auto"]).default("manual"),
-    enabled: z.boolean().default(true),
+    stagger_minutes: z.number().int().min(0).max(60).default(5),
+    paused: z.boolean().default(false),
+    slots: z.array(horarioSchema).min(1).max(100),
+    targets: z.array(destinoDeCampanaSchema).min(1).max(30),
   })
   .strict()
-  .superRefine((s, ctx) => {
-    if ((s.content_type === "product_n") !== (s.product_index !== null)) {
-      ctx.addIssue({ code: "custom", path: ["product_index"], message: "Producto N exige el número y los otros tipos no lo llevan." });
+  .superRefine((c, ctx) => {
+    if (c.content_type === "price_list_general" && c.format !== "text") {
+      ctx.addIssue({ code: "custom", path: ["format"], message: "La lista de precios solo sale como texto." });
     }
-    if (s.content_type === "price_list_general") {
-      if (s.format !== "text") ctx.addIssue({ code: "custom", path: ["format"], message: "La lista de precios solo sale como texto." });
-      if (!s.list_ref) ctx.addIssue({ code: "custom", path: ["list_ref"], message: "Indicá qué lista usa esta celda." });
-    }
-  });
-
-/** La grade completa de un destino: reemplaza la anterior. Un horario no se repite en el mismo día. */
-export const gradeSchema = z
-  .object({ slots: z.array(slotSchema).max(200) })
-  .strict()
-  .superRefine((g, ctx) => {
-    const vistos = new Set<string>();
-    for (const [i, s] of g.slots.entries()) {
-      const clave = `${s.weekday}|${s.local_time}`;
-      if (vistos.has(clave)) {
-        ctx.addIssue({ code: "custom", path: ["slots", i], message: "Hay dos publicaciones el mismo día y a la misma hora." });
+    for (const [i, h] of c.slots.entries()) {
+      if ((c.content_type === "product_n") !== (h.product_index !== null)) {
+        ctx.addIssue({ code: "custom", path: ["slots", i, "product_index"], message: "Producto N exige el número en cada horario y los otros contenidos no lo llevan." });
       }
-      vistos.add(clave);
+    }
+    const horas = new Set<string>();
+    for (const [i, h] of c.slots.entries()) {
+      const k = `${h.weekday}|${h.local_time}`;
+      if (horas.has(k)) ctx.addIssue({ code: "custom", path: ["slots", i], message: "Hay dos horarios el mismo día y a la misma hora." });
+      horas.add(k);
+    }
+    const grupos = new Set<string>();
+    for (const [i, t] of c.targets.entries()) {
+      if (grupos.has(t.destination_id)) ctx.addIssue({ code: "custom", path: ["targets", i], message: "Grupo repetido." });
+      grupos.add(t.destination_id);
+      if (c.content_type === "price_list_general" && !t.list_ref) {
+        ctx.addIssue({ code: "custom", path: ["targets", i, "list_ref"], message: "Indicá qué lista usa este grupo." });
+      }
     }
   });
 
-export const funcionSchema = z.object({ enabled: z.boolean() }).strict();
+export const campanaPausaSchema = z.object({ paused: z.boolean() }).strict();
+
+export const aprobadorSchema = z.object({ contact_id: z.string().uuid() }).strict();
 
 export type FuenteNueva = z.infer<typeof fuenteNuevaSchema>;
 export type DestinoNuevo = z.infer<typeof destinoNuevoSchema>;
 export type DestinoCambio = z.infer<typeof destinoCambioSchema>;
-export type SlotEntrada = z.infer<typeof slotSchema>;
+export type CampanaEntrada = z.infer<typeof campanaSchema>;

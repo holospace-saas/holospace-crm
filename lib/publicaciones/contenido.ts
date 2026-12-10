@@ -79,3 +79,21 @@ export function lerConteudo(valor: unknown): ConteudoDePublicacao | null {
   const r = conteudoDePublicacaoSchema.safeParse(valor);
   return r.success ? r.data : null;
 }
+
+const junta = (partes: ReadonlyArray<string | null | undefined>) =>
+  partes
+    .map((x) => (x ?? "").trim())
+    .filter((x) => x.length > 0)
+    .join("\n\n");
+
+/**
+ * El texto final de una publicación: encabezado, contenido y pie. En texto sale todo en un
+ * mensaje. En imagen y video WhatsApp solo admite una leyenda junto al archivo: encabezado,
+ * texto del contenido y pie van en ella; si no entra en el límite, se descarta el texto del
+ * contenido (la pieza ya lo muestra) y quedan encabezado y pie.
+ */
+export function armarTexto(formato: "text" | "image" | "reel", encabezado: string | null, cuerpo: string, pie: string | null): string {
+  const completo = junta([encabezado, cuerpo, pie]);
+  if (formato === "text" || completo.length <= LIMITE_DE_LEGENDA) return completo;
+  return junta([encabezado, pie]);
+}

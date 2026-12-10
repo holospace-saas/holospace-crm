@@ -25,6 +25,10 @@ function slot(o: Partial<SlotDeDestino> = {}): SlotDeDestino {
     list_ref: "7",
     format: "text",
     approval_mode: "manual",
+    campaign_id: "camp-1",
+    source_id: "src-1",
+    header_text: null,
+    footer_text: null,
     ...o,
   };
 }
@@ -38,7 +42,6 @@ function destino(o: Partial<DestinoActivo> = {}): DestinoActivo {
     dailyCap: 5,
     timezone: TZ,
     paused: false,
-    sourceId: "src-1",
     group: { chatId: "1203@g.us", conversationId: "conv-grupo", enabled: true },
     slots: [slot()],
     aprobador: { contactId: "diego", conversationId: "conv-diego" },
@@ -46,7 +49,7 @@ function destino(o: Partial<DestinoActivo> = {}): DestinoActivo {
   };
 }
 
-function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?: number } = {}) {
+function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?: number; hermana?: string | null } = {}) {
   const corridas: CorridaFila[] = [];
   const respuestas: Array<string | null> = [];
   const enviados: string[] = [];
@@ -80,6 +83,7 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
     enviadasHoy: async () => sentToday,
     manualesHoy: async () => opciones.manualesHoy ?? 0,
     respuestasA: async () => [...respuestas],
+    vistaPreviaDeHermana: async () => opciones.hermana ?? null,
   };
 
   const fx: Efectos = {
@@ -263,5 +267,28 @@ describe("ciclo de una publicación", () => {
     await rodarPublicaciones(w.repo, w.fx, T("12:30"));
     expect(w.corridas[0]?.state).toBe("failed");
     expect(w.previews).toHaveLength(0);
+  });
+});
+
+describe("campañas: encabezado, pie, escalonado y aprobación compartida", () => {
+  it("encabezado y pie rodean el contenido en el texto que sale", async () => {
+    const w = mundo(destino({ slots: [slot({ header_text: "Lista del día", footer_text: "Pedí por WhatsApp" })] }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect((w.corridas[0]?.content as { texto: string }).texto).toBe("Lista del día\n\n*Lista Holspace*\nMalbec $12.500\n\nPedí por WhatsApp");
+  });
+
+  it("el grupo escalonado sale 5 minutos después: su corrida nace a la hora corrida", async () => {
+    const w = mundo(destino({ slots: [slot({ offset_minutes: 5 })] }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:19"));
+    expect(w.corridas).toHaveLength(0);
+    await rodarPublicaciones(w.repo, w.fx, T("12:21"));
+    expect(w.corridas[0]?.scheduledFor.toISOString()).toBe("2026-12-14T13:05:00.000Z");
+  });
+
+  it("si otro grupo de la campaña ya mandó la vista previa, se reutiliza y no se pide aprobación de nuevo", async () => {
+    const w = mundo(destino(), { hermana: "preview-de-otro-grupo" });
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect(w.previews).toHaveLength(0);
+    expect(w.corridas[0]).toMatchObject({ state: "awaiting_approval", previewMessageId: "preview-de-otro-grupo" });
   });
 });

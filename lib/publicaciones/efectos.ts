@@ -90,8 +90,8 @@ export function crearEfectos(db: SupabaseClient): Efectos {
 
   return {
     async resolver(d: DestinoActivo, slot: SlotDeDestino): Promise<ResolucionDeCelda> {
-      if (!d.sourceId) throw new Error("fuente_no_encontrada");
-      const fuente = await leerFuente(db, d.organizationId, d.sourceId);
+      if (!slot.source_id) throw new Error("fuente_no_encontrada");
+      const fuente = await leerFuente(db, d.organizationId, slot.source_id);
       return resolverCelda(slot, fuente);
     },
 

@@ -9,9 +9,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { audit } from "@/lib/audit";
 import { bufToBytea, encryptKey } from "@/lib/crypto/aes_gcm";
-import { createAdminClient } from "@/lib/supabase/admin";
 
-import type { DestinoCambio, DestinoNuevo, FuenteNueva, SlotEntrada } from "./schemas";
+import type { CampanaEntrada, DestinoCambio, DestinoNuevo, FuenteNueva } from "./schemas";
 
 export type CodigoDeErro =
   | "grupo_nao_encontrado"
@@ -19,6 +18,9 @@ export type CodigoDeErro =
   | "fonte_nao_encontrada"
   | "destino_nao_encontrado"
   | "destino_ja_existe"
+  | "campana_nao_encontrada"
+  | "campana_ja_existe"
+  | "horario_ocupado"
   | "contacto_nao_encontrado"
   | "aprobador_ja_existe"
   | "corrida_nao_encontrada"
@@ -93,20 +95,34 @@ export async function listarDestinos(db: SupabaseClient, organizationId: string)
   if (error) falhou(error);
   const filas = (destinos ?? []) as Array<Record<string, unknown> & { id: string; group_id: string }>;
   if (filas.length === 0) return [];
-  const ids = filas.map((d) => d.id);
-  const grupos = filas.map((d) => d.group_id);
-  const [slots, gruposRes] = await Promise.all([
-    db.from("publication_slots").select("*").eq("organization_id", organizationId).in("destination_id", ids),
-    db.from("channel_session_groups").select("id, subject, group_chat_id, enabled").eq("organization_id", organizationId).in("id", grupos),
+  const [gruposRes, targets] = await Promise.all([
+    db.from("channel_session_groups").select("id, subject, group_chat_id, enabled").eq("organization_id", organizationId).in("id", filas.map((d) => d.group_id)),
+    db.from("publication_campaign_targets").select("destination_id, campaign_id").eq("organization_id", organizationId).in("destination_id", filas.map((d) => d.id)),
   ]);
-  if (slots.error) falhou(slots.error);
   if (gruposRes.error) falhou(gruposRes.error);
-  const porDestino = new Map<string, unknown[]>();
-  for (const sl of (slots.data ?? []) as Array<{ destination_id: string }>) {
-    porDestino.set(sl.destination_id, [...(porDestino.get(sl.destination_id) ?? []), sl]);
-  }
+  if (targets.error) falhou(targets.error);
   const porGrupo = new Map((gruposRes.data ?? []).map((g: { id: string }) => [g.id, g]));
-  return filas.map((d) => ({ ...d, group: porGrupo.get(d.group_id) ?? null, slots: porDestino.get(d.id) ?? [] }));
+  const campanasIds = [...new Set((targets.data ?? []).map((t: { campaign_id: string }) => t.campaign_id))];
+  let slots: Array<{ campaign_id: string; weekday: number; local_time: string; product_index: number | null }> = [];
+  let campanas: Array<{ id: string; name: string; content_type: string; format: string; paused: boolean }> = [];
+  if (campanasIds.length > 0) {
+    const [sl, ca] = await Promise.all([
+      db.from("publication_campaign_slots").select("campaign_id, weekday, local_time, product_index").eq("organization_id", organizationId).in("campaign_id", campanasIds),
+      db.from("publication_campaigns").select("id, name, content_type, format, paused").eq("organization_id", organizationId).in("id", campanasIds),
+    ]);
+    if (sl.error) falhou(sl.error);
+    if (ca.error) falhou(ca.error);
+    slots = sl.data ?? [];
+    campanas = ca.data ?? [];
+  }
+  // La grade de un grupo se CALCULA: es lo que resulta de las campañas que lo alcanzan.
+  return filas.map((d) => {
+    const ids = new Set((targets.data ?? []).filter((t: { destination_id: string }) => t.destination_id === d.id).map((t: { campaign_id: string }) => t.campaign_id));
+    const llega = campanas
+      .filter((c) => ids.has(c.id))
+      .map((c) => ({ ...c, slots: slots.filter((x) => x.campaign_id === c.id).map((x) => ({ weekday: x.weekday, local_time: String(x.local_time).slice(0, 5), product_index: x.product_index })) }));
+    return { ...d, group: porGrupo.get(d.group_id) ?? null, campaigns: llega };
+  });
 }
 
 export async function crearDestino(db: SupabaseClient, ctx: Contexto, entrada: DestinoNuevo) {
@@ -121,20 +137,17 @@ export async function crearDestino(db: SupabaseClient, ctx: Contexto, entrada: D
   // Só se publica num grupo que a organização já ligou em Conexões › Grupos.
   if (!grupo.enabled) throw new PublicacionError("grupo_desligado");
 
-  if (entrada.source_id) await conferirFuente(db, ctx.organizationId, entrada.source_id);
-
   const { data, error } = await db
     .from("publication_destinations")
     .insert({
       organization_id: ctx.organizationId,
       channel_session_id: grupo.channel_session_id,
       group_id: grupo.id,
-      source_id: entrada.source_id,
       name: entrada.name,
       daily_cap: entrada.daily_cap,
       timezone: entrada.timezone,
     })
-    .select("id, name, daily_cap, timezone, paused, source_id, group_id")
+    .select("id, name, daily_cap, timezone, paused, group_id")
     .single();
   if (error || !data) falhou(error, "destino_ja_existe");
   await audit({
@@ -161,13 +174,12 @@ async function conferirFuente(db: SupabaseClient, organizationId: string, source
 }
 
 export async function actualizarDestino(db: SupabaseClient, ctx: Contexto, destinoId: string, cambio: DestinoCambio) {
-  if (cambio.source_id) await conferirFuente(db, ctx.organizationId, cambio.source_id);
   const { data, error } = await db
     .from("publication_destinations")
     .update(cambio)
     .eq("organization_id", ctx.organizationId)
     .eq("id", destinoId)
-    .select("id, name, daily_cap, timezone, paused, source_id")
+    .select("id, name, daily_cap, timezone, paused")
     .maybeSingle();
   if (error) falhou(error);
   if (!data) throw new PublicacionError("destino_nao_encontrado");
@@ -183,79 +195,149 @@ export async function actualizarDestino(db: SupabaseClient, ctx: Contexto, desti
   return data;
 }
 
-/**
- * Reemplaza la grade de un destino. Sin transacción en el cliente: primero se graban (upsert)
- * los horarios nuevos y después se borran los que sobran, así un fallo a mitad deja la grade
- * vieja completa o con de más, nunca vacía.
- */
-export async function reemplazarGrade(db: SupabaseClient, ctx: Contexto, destinoId: string, slots: readonly SlotEntrada[]) {
-  const { data: destino, error: erroDestino } = await db
-    .from("publication_destinations")
-    .select("id")
-    .eq("organization_id", ctx.organizationId)
-    .eq("id", destinoId)
-    .maybeSingle();
-  if (erroDestino) falhou(erroDestino);
-  if (!destino) throw new PublicacionError("destino_nao_encontrado");
-
-  if (slots.length > 0) {
-    const filas = slots.map((s) => ({ ...s, organization_id: ctx.organizationId, destination_id: destinoId }));
-    const { error } = await db.from("publication_slots").upsert(filas, { onConflict: "destination_id,weekday,local_time" });
-    if (error) falhou(error);
-  }
-
-  const { data: existentes, error: erroLeitura } = await db
-    .from("publication_slots")
-    .select("id, weekday, local_time")
-    .eq("organization_id", ctx.organizationId)
-    .eq("destination_id", destinoId);
-  if (erroLeitura) falhou(erroLeitura);
-  // El Postgres devuelve `time` como HH:MM:SS; la entrada llega como HH:MM.
-  const claves = new Set(slots.map((s) => `${s.weekday}|${s.local_time}`));
-  const sobran = (existentes ?? []).filter((e) => !claves.has(`${e.weekday}|${String(e.local_time).slice(0, 5)}`)).map((e) => e.id);
-  if (sobran.length > 0) {
-    const { error } = await db
-      .from("publication_slots")
-      .delete()
-      .eq("organization_id", ctx.organizationId)
-      .eq("destination_id", destinoId)
-      .in("id", sobran);
-    if (error) falhou(error);
-  }
+/** Saca un grupo de Publicaciones (el grupo sigue encendido en Conexiones). Se va de las campañas; las corridas viejas conservan su historial. */
+export async function quitarDestino(db: SupabaseClient, ctx: Contexto, destinoId: string) {
+  const { data, error } = await db.from("publication_destinations").delete().eq("organization_id", ctx.organizationId).eq("id", destinoId).select("id");
+  if (error) falhou(error);
+  if (!data || data.length === 0) throw new PublicacionError("destino_nao_encontrado");
   await audit({
-    action: "publicaciones.grade_updated",
+    action: "publicaciones.destino_quitado",
     organizationId: ctx.organizationId,
     actorUserId: ctx.actorUserId,
     resourceType: "publication_destination",
     resourceId: destinoId,
     requestId: ctx.requestId,
-    metadata: { slots: slots.length, removidos: sobran.length },
   });
-  return { slots: slots.length, removidos: sobran.length };
 }
 
-/** Enciende o apaga la función de la organización (`settings.publicaciones.enabled`). Apagada por defecto. */
-export async function definirFuncion(ctx: Contexto, enabled: boolean) {
-  // `organizations` solo la escribe el cliente admin: con el de sesión, la RLS casa cero filas y el PostgREST responde éxito.
-  const admin = createAdminClient();
-  const { data, error } = await admin.from("organizations").select("settings").eq("id", ctx.organizationId).maybeSingle();
-  if (error || !data) falhou(error);
-  // `settings` es un jsonb compartido: leer, mezclar y grabar conserva lo que no es nuestro.
-  const settings = (data.settings ?? {}) as Record<string, unknown>;
-  const actual = (settings.publicaciones ?? {}) as Record<string, unknown>;
-  const nuevo = { ...settings, publicaciones: { ...actual, enabled } };
-  const { error: errorGrabar } = await admin.from("organizations").update({ settings: nuevo }).eq("id", ctx.organizationId);
-  if (errorGrabar) falhou(errorGrabar);
+/** Lista las campañas con sus horarios y grupos. */
+export async function listarCampanas(db: SupabaseClient, organizationId: string) {
+  const { data: campanas, error } = await db.from("publication_campaigns").select("*").eq("organization_id", organizationId).order("created_at");
+  if (error) falhou(error);
+  const filas = (campanas ?? []) as Array<{ id: string }>;
+  if (filas.length === 0) return [];
+  const ids = filas.map((c) => c.id);
+  const [slots, targets] = await Promise.all([
+    db.from("publication_campaign_slots").select("id, campaign_id, weekday, local_time, product_index").eq("organization_id", organizationId).in("campaign_id", ids).order("weekday").order("local_time"),
+    db.from("publication_campaign_targets").select("id, campaign_id, destination_id, list_ref, position").eq("organization_id", organizationId).in("campaign_id", ids).order("position"),
+  ]);
+  if (slots.error) falhou(slots.error);
+  if (targets.error) falhou(targets.error);
+  return filas.map((c) => ({
+    ...c,
+    slots: (slots.data ?? []).filter((x: { campaign_id: string }) => x.campaign_id === c.id).map((x) => ({ ...x, local_time: String(x.local_time).slice(0, 5) })),
+    targets: (targets.data ?? []).filter((x: { campaign_id: string }) => x.campaign_id === c.id),
+  }));
+}
+
+/**
+ * Crea (id nulo) o reemplaza una campaña. Un grupo no puede recibir dos campañas el mismo día
+ * a la misma hora: se rechaza al guardar, con el horario a la vista. Sin transacción en el
+ * cliente: se graban (upsert) los horarios y grupos nuevos y después se borran los que sobran,
+ * así un fallo a mitad deja la definición vieja completa o con de más, nunca vacía.
+ */
+export async function guardarCampana(db: SupabaseClient, ctx: Contexto, campanaId: string | null, e: CampanaEntrada) {
+  if (e.source_id) await conferirFuente(db, ctx.organizationId, e.source_id);
+  const destinoIds = e.targets.map((t) => t.destination_id);
+  const { data: destinos, error: errD } = await db.from("publication_destinations").select("id").eq("organization_id", ctx.organizationId).in("id", destinoIds);
+  if (errD) falhou(errD);
+  if ((destinos ?? []).length !== destinoIds.length) throw new PublicacionError("destino_nao_encontrado");
+
+  // Choque de horarios con OTRAS campañas en los mismos grupos.
+  const { data: ajenos, error: errT } = await db.from("publication_campaign_targets").select("campaign_id").eq("organization_id", ctx.organizationId).in("destination_id", destinoIds);
+  if (errT) falhou(errT);
+  const otras = [...new Set((ajenos ?? []).map((t: { campaign_id: string }) => t.campaign_id))].filter((id) => id !== campanaId);
+  if (otras.length > 0) {
+    const { data: ocupados, error: errS } = await db.from("publication_campaign_slots").select("weekday, local_time").eq("organization_id", ctx.organizationId).in("campaign_id", otras);
+    if (errS) falhou(errS);
+    const usados = new Set((ocupados ?? []).map((x: { weekday: number; local_time: string }) => `${x.weekday}|${String(x.local_time).slice(0, 5)}`));
+    if (e.slots.some((h) => usados.has(`${h.weekday}|${h.local_time}`))) throw new PublicacionError("horario_ocupado");
+  }
+
+  const cabecera = {
+    source_id: e.source_id,
+    name: e.name,
+    content_type: e.content_type,
+    format: e.format,
+    header_text: e.header_text,
+    footer_text: e.footer_text,
+    approval_mode: e.approval_mode,
+    stagger_minutes: e.stagger_minutes,
+    paused: e.paused,
+  };
+  let id = campanaId;
+  if (id) {
+    const { data, error } = await db.from("publication_campaigns").update(cabecera).eq("organization_id", ctx.organizationId).eq("id", id).select("id").maybeSingle();
+    if (error) falhou(error, "campana_ja_existe");
+    if (!data) throw new PublicacionError("campana_nao_encontrada");
+  } else {
+    const { data, error } = await db.from("publication_campaigns").insert({ ...cabecera, organization_id: ctx.organizationId }).select("id").single();
+    if (error || !data) falhou(error, "campana_ja_existe");
+    id = data.id as string;
+  }
+
+  const { error: errUpS } = await db.from("publication_campaign_slots").upsert(
+    e.slots.map((h) => ({ organization_id: ctx.organizationId, campaign_id: id, weekday: h.weekday, local_time: h.local_time, product_index: h.product_index })),
+    { onConflict: "campaign_id,weekday,local_time" },
+  );
+  if (errUpS) falhou(errUpS);
+  const { error: errUpT } = await db.from("publication_campaign_targets").upsert(
+    e.targets.map((t, i) => ({ organization_id: ctx.organizationId, campaign_id: id, destination_id: t.destination_id, list_ref: t.list_ref, position: i })),
+    { onConflict: "campaign_id,destination_id" },
+  );
+  if (errUpT) falhou(errUpT);
+
+  const { data: slotsActuales, error: errLS } = await db.from("publication_campaign_slots").select("id, weekday, local_time").eq("organization_id", ctx.organizationId).eq("campaign_id", id);
+  if (errLS) falhou(errLS);
+  const claves = new Set(e.slots.map((h) => `${h.weekday}|${h.local_time}`));
+  const sobranSlots = (slotsActuales ?? []).filter((x) => !claves.has(`${x.weekday}|${String(x.local_time).slice(0, 5)}`)).map((x) => x.id);
+  if (sobranSlots.length > 0) {
+    const { error } = await db.from("publication_campaign_slots").delete().eq("organization_id", ctx.organizationId).eq("campaign_id", id).in("id", sobranSlots);
+    if (error) falhou(error);
+  }
+  const { error: errBT } = await db.from("publication_campaign_targets").delete().eq("organization_id", ctx.organizationId).eq("campaign_id", id).not("destination_id", "in", `(${destinoIds.join(",")})`);
+  if (errBT) falhou(errBT);
+
   await audit({
-    action: "publicaciones.funcion_updated",
+    action: "publicaciones.campana_guardada",
     organizationId: ctx.organizationId,
     actorUserId: ctx.actorUserId,
-    resourceType: "organization",
-    resourceId: ctx.organizationId,
+    resourceType: "publication_campaign",
+    resourceId: id ?? undefined,
     requestId: ctx.requestId,
-    metadata: { enabled },
+    metadata: { creada: campanaId === null, horarios: e.slots.length, grupos: e.targets.length, formato: e.format, paused: e.paused },
   });
-  return { enabled };
+  return { id };
+}
+
+export async function pausarCampana(db: SupabaseClient, ctx: Contexto, campanaId: string, paused: boolean) {
+  const { data, error } = await db.from("publication_campaigns").update({ paused }).eq("organization_id", ctx.organizationId).eq("id", campanaId).select("id").maybeSingle();
+  if (error) falhou(error);
+  if (!data) throw new PublicacionError("campana_nao_encontrada");
+  await audit({
+    action: "publicaciones.campana_guardada",
+    organizationId: ctx.organizationId,
+    actorUserId: ctx.actorUserId,
+    resourceType: "publication_campaign",
+    resourceId: campanaId,
+    requestId: ctx.requestId,
+    metadata: { paused },
+  });
+  return { id: data.id, paused };
+}
+
+export async function eliminarCampana(db: SupabaseClient, ctx: Contexto, campanaId: string) {
+  const { data, error } = await db.from("publication_campaigns").delete().eq("organization_id", ctx.organizationId).eq("id", campanaId).select("id");
+  if (error) falhou(error);
+  if (!data || data.length === 0) throw new PublicacionError("campana_nao_encontrada");
+  await audit({
+    action: "publicaciones.campana_eliminada",
+    organizationId: ctx.organizationId,
+    actorUserId: ctx.actorUserId,
+    resourceType: "publication_campaign",
+    resourceId: campanaId,
+    requestId: ctx.requestId,
+  });
 }
 
 /** Lee el interruptor. Cualquier valor que no sea el booleano `true` es "apagada". */
@@ -267,28 +349,24 @@ export function funcionActiva(settings: unknown): boolean {
 }
 
 
-export async function listarAprobadores(db: SupabaseClient, organizationId: string, destinoId: string) {
+export async function listarAprobadores(db: SupabaseClient, organizationId: string) {
   const { data, error } = await db
     .from("publication_approvers")
     .select("id, contact_id, created_at, contacts(name, display_name)")
     .eq("organization_id", organizationId)
-    .eq("destination_id", destinoId)
     .order("created_at");
   if (error) falhou(error);
   return data ?? [];
 }
 
-export async function agregarAprobador(db: SupabaseClient, ctx: Contexto, destinoId: string, contactId: string) {
-  const { data: destino, error: e1 } = await db.from("publication_destinations").select("id").eq("organization_id", ctx.organizationId).eq("id", destinoId).maybeSingle();
-  if (e1) falhou(e1);
-  if (!destino) throw new PublicacionError("destino_nao_encontrado");
+export async function agregarAprobador(db: SupabaseClient, ctx: Contexto, contactId: string) {
   const { data: contacto, error: e2 } = await db.from("contacts").select("id").eq("organization_id", ctx.organizationId).eq("id", contactId).maybeSingle();
   if (e2) falhou(e2);
   if (!contacto) throw new PublicacionError("contacto_nao_encontrado");
   const { data, error } = await db
     .from("publication_approvers")
-    .insert({ organization_id: ctx.organizationId, destination_id: destinoId, contact_id: contactId })
-    .select("id, contact_id, destination_id")
+    .insert({ organization_id: ctx.organizationId, contact_id: contactId })
+    .select("id, contact_id")
     .single();
   if (error || !data) falhou(error, "aprobador_ja_existe");
   await audit({
@@ -298,17 +376,16 @@ export async function agregarAprobador(db: SupabaseClient, ctx: Contexto, destin
     resourceType: "publication_approver",
     resourceId: data.id,
     requestId: ctx.requestId,
-    metadata: { destination_id: destinoId, contact_id: contactId },
+    metadata: { contact_id: contactId },
   });
   return data;
 }
 
-export async function quitarAprobador(db: SupabaseClient, ctx: Contexto, destinoId: string, contactId: string) {
+export async function quitarAprobador(db: SupabaseClient, ctx: Contexto, contactId: string) {
   const { data, error } = await db
     .from("publication_approvers")
     .delete()
     .eq("organization_id", ctx.organizationId)
-    .eq("destination_id", destinoId)
     .eq("contact_id", contactId)
     .select("id");
   if (error) falhou(error);
@@ -320,21 +397,33 @@ export async function quitarAprobador(db: SupabaseClient, ctx: Contexto, destino
     resourceType: "publication_approver",
     resourceId: data[0]?.id,
     requestId: ctx.requestId,
-    metadata: { destination_id: destinoId, contact_id: contactId },
+    metadata: { contact_id: contactId },
   });
 }
 
-/** Corridas recientes de la organización (hoy y últimos días), con el destino. Sin el contenido completo. */
+/** Corridas recientes de la organización (hoy y últimos días), con campaña y grupo. Sin el contenido completo. */
 export async function listarCorridas(db: SupabaseClient, organizationId: string, desdeFecha: string) {
   const { data, error } = await db
     .from("publication_runs")
-    .select("id, destination_id, slot_id, local_date, scheduled_for, state, state_reason, approved_at, sent_at")
+    .select("id, destination_id, campaign_slot_id, local_date, scheduled_for, state, state_reason, approved_at, sent_at, content")
     .eq("organization_id", organizationId)
     .gte("local_date", desdeFecha)
     .order("scheduled_for", { ascending: false })
     .limit(200);
   if (error) falhou(error);
-  return data ?? [];
+  const filas = data ?? [];
+  const slotIds = [...new Set(filas.map((r) => r.campaign_slot_id).filter((x): x is string => !!x))];
+  const nombres = new Map<string, { campaign_id: string; campaign_name: string }>();
+  if (slotIds.length > 0) {
+    const { data: sl, error: e1 } = await db.from("publication_campaign_slots").select("id, campaign_id").eq("organization_id", organizationId).in("id", slotIds);
+    if (e1) falhou(e1);
+    const camIds = [...new Set((sl ?? []).map((x: { campaign_id: string }) => x.campaign_id))];
+    const { data: ca, error: e2 } = await db.from("publication_campaigns").select("id, name").eq("organization_id", organizationId).in("id", camIds);
+    if (e2) falhou(e2);
+    const porCampana = new Map((ca ?? []).map((c: { id: string; name: string }) => [c.id, c.name]));
+    for (const x of sl ?? []) nombres.set(x.id, { campaign_id: x.campaign_id, campaign_name: porCampana.get(x.campaign_id) ?? "" });
+  }
+  return filas.map((r) => ({ ...r, ...(r.campaign_slot_id ? nombres.get(r.campaign_slot_id) : undefined) }));
 }
 
 /**

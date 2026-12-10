@@ -18,7 +18,7 @@ import {
  *  2. Isolamento: zero linhas da outra organização, em cada tabela.
  *  3. `publication_sources` guarda a chave do site: nenhum papel de cliente a lê.
  *  4. Escrita pelo cliente é recusada em todas as tabelas, até para o manager.
- *  5. As regras do banco: produto N exige o número, e a corrida é única por (slot, dia).
+ *  5. As regras do banco: produto N exige o número, e a corrida é única por (horário, grupo, dia).
  */
 
 const pool = new Pool({
@@ -49,7 +49,9 @@ const GRUPO_DA_OUTRA = "120363000000000502@g.us";
 
 const TABELAS_LEGIVEIS = [
   "publication_destinations",
-  "publication_slots",
+  "publication_campaigns",
+  "publication_campaign_slots",
+  "publication_campaign_targets",
   "publication_runs",
   "publication_approvers",
 ] as const;
@@ -69,31 +71,42 @@ async function semear(orgId: string, sessionId: string, groupChatId: string, con
     [orgId, url],
   );
   const dest = await q(
-    `insert into publication_destinations(organization_id,channel_session_id,group_id,source_id,name)
-     values($1,$2,$3,$4,'Destino') on conflict (organization_id, group_id)
+    `insert into publication_destinations(organization_id,channel_session_id,group_id,name)
+     values($1,$2,$3,'Destino') on conflict (organization_id, group_id)
      do update set name = excluded.name returning id`,
-    [orgId, sessionId, g.rows[0].id, src.rows[0].id],
+    [orgId, sessionId, g.rows[0].id],
+  );
+  const camp = await q(
+    `insert into publication_campaigns(organization_id,source_id,name,content_type)
+     values($1,$2,'Lista de precios','price_list_general') on conflict (organization_id, name)
+     do update set paused = false returning id`,
+    [orgId, src.rows[0].id],
   );
   const slot = await q(
-    `insert into publication_slots(organization_id,destination_id,weekday,local_time,content_type)
-     values($1,$2,1,'10:00','price_list_general') on conflict (destination_id, weekday, local_time)
-     do update set enabled = true returning id`,
-    [orgId, dest.rows[0].id],
+    `insert into publication_campaign_slots(organization_id,campaign_id,weekday,local_time)
+     values($1,$2,1,'10:00') on conflict (campaign_id, weekday, local_time)
+     do update set weekday = 1 returning id`,
+    [orgId, camp.rows[0].id],
   );
   await q(
-    `insert into publication_runs(organization_id,destination_id,slot_id,local_date,scheduled_for)
-     values($1,$2,$3,'2026-12-14','2026-12-14T13:00:00Z') on conflict (slot_id, local_date) do nothing`,
+    `insert into publication_campaign_targets(organization_id,campaign_id,destination_id,list_ref)
+     values($1,$2,$3,'101') on conflict (campaign_id, destination_id) do nothing`,
+    [orgId, camp.rows[0].id, dest.rows[0].id],
+  );
+  await q(
+    `insert into publication_runs(organization_id,destination_id,campaign_slot_id,local_date,scheduled_for)
+     values($1,$2,$3,'2026-12-14','2026-12-14T13:00:00Z') on conflict (campaign_slot_id, destination_id, local_date) do nothing`,
     [orgId, dest.rows[0].id, slot.rows[0].id],
   );
   await q(
-    `insert into publication_approvers(organization_id,destination_id,contact_id)
-     values($1,$2,$3) on conflict (destination_id, contact_id) do nothing`,
-    [orgId, dest.rows[0].id, contatoId],
+    `insert into publication_approvers(organization_id,contact_id)
+     values($1,$2) on conflict (organization_id, contact_id) do nothing`,
+    [orgId, contatoId],
   );
-  return { destino: dest.rows[0].id as string, slot: slot.rows[0].id as string };
+  return { destino: dest.rows[0].id as string, slot: slot.rows[0].id as string, campana: camp.rows[0].id as string };
 }
 
-let proprio: { destino: string; slot: string };
+let proprio: { destino: string; slot: string; campana: string };
 
 beforeAll(async () => {
   await seedGov();
@@ -143,33 +156,24 @@ describe("publicações a grupos: escrita só pelo service role", () => {
 });
 
 describe("publicações a grupos: regras do banco", () => {
-  it("produto N exige o número, e os outros tipos não o têm", async () => {
+  it("a lista de preços só existe como texto", async () => {
     await expect(
-      q(
-        `insert into publication_slots(organization_id,destination_id,weekday,local_time,content_type)
-         values($1,$2,2,'12:00','product_n')`,
-        [org, proprio.destino],
-      ),
-    ).rejects.toThrow(/publication_slots_tipo_e_numero_check/);
-    await expect(
-      q(
-        `insert into publication_slots(organization_id,destination_id,weekday,local_time,content_type,product_index)
-         values($1,$2,2,'12:00','picks_list',3)`,
-        [org, proprio.destino],
-      ),
-    ).rejects.toThrow(/publication_slots_tipo_e_numero_check/);
+      q(`insert into publication_campaigns(organization_id,name,content_type,format) values($1,'Lista em vídeo','price_list_general','reel')`, [org]),
+    ).rejects.toThrow(/publication_campaigns_lista_so_texto_check/);
     const ok = await q(
-      `insert into publication_slots(organization_id,destination_id,weekday,local_time,content_type,product_index)
-       values($1,$2,2,'12:00','product_n',3) returning id`,
-      [org, proprio.destino],
+      `insert into publication_campaigns(organization_id,name,content_type,format) values($1,'As 6 em vídeo','picks_list','reel') returning id`,
+      [org],
     );
     expect(ok.rows).toHaveLength(1);
   });
 
-  it("a corrida é única por (slot, data local): o preparo repetido não duplica", async () => {
+  it("o horário não se repete dentro da campanha, e a corrida é única por (horário, grupo, dia)", async () => {
+    await expect(
+      q(`insert into publication_campaign_slots(organization_id,campaign_id,weekday,local_time) values($1,$2,1,'10:00')`, [org, proprio.campana]),
+    ).rejects.toThrow(/duplicate key|unique/i);
     await expect(
       q(
-        `insert into publication_runs(organization_id,destination_id,slot_id,local_date,scheduled_for)
+        `insert into publication_runs(organization_id,destination_id,campaign_slot_id,local_date,scheduled_for)
          values($1,$2,$3,'2026-12-14','2026-12-14T13:00:00Z')`,
         [org, proprio.destino, proprio.slot],
       ),

@@ -1,29 +1,49 @@
 import { describe, expect, it } from "vitest";
 
-import { destinoNuevoSchema, fuenteNuevaSchema, gradeSchema } from "./schemas";
+import { campanaSchema, destinoNuevoSchema, fuenteNuevaSchema } from "./schemas";
 
-const slot = { weekday: 1, local_time: "10:00", content_type: "price_list_general", list_ref: "7", format: "text" } as const;
+const G = "11111111-1111-4111-8111-111111111111";
+const base = {
+  name: "Las 6 de la semana",
+  content_type: "picks_list",
+  format: "reel",
+  slots: [{ weekday: 1, local_time: "10:00" }],
+  targets: [{ destination_id: G }],
+} as const;
 
-describe("grade", () => {
-  it("acepta una celda válida con valores por defecto (manual, texto, activa)", () => {
-    const r = gradeSchema.parse({ slots: [slot] });
-    expect(r.slots[0]).toMatchObject({ approval_mode: "manual", enabled: true, product_index: null });
+describe("campaña", () => {
+  it("acepta una campaña válida con valores por defecto (manual, 5 min entre grupos, activa)", () => {
+    const r = campanaSchema.parse(base);
+    expect(r).toMatchObject({ approval_mode: "manual", stagger_minutes: 5, paused: false, header_text: null, footer_text: null });
   });
 
-  it("la lista de precios exige lista y solo sale como texto", () => {
-    expect(gradeSchema.safeParse({ slots: [{ ...slot, list_ref: null }] }).success).toBe(false);
-    expect(gradeSchema.safeParse({ slots: [{ ...slot, format: "image" }] }).success).toBe(false);
+  it("la lista de precios solo sale como texto y cada grupo trae su lista", () => {
+    const lista = { ...base, content_type: "price_list_general", format: "text", targets: [{ destination_id: G, list_ref: "7" }] };
+    expect(campanaSchema.safeParse(lista).success).toBe(true);
+    expect(campanaSchema.safeParse({ ...lista, format: "image" }).success).toBe(false);
+    expect(campanaSchema.safeParse({ ...lista, targets: [{ destination_id: G }] }).success).toBe(false);
   });
 
-  it("producto N exige el número; los otros tipos no lo llevan", () => {
-    expect(gradeSchema.safeParse({ slots: [{ weekday: 2, local_time: "12:00", content_type: "product_n", format: "image" }] }).success).toBe(false);
-    expect(gradeSchema.safeParse({ slots: [{ weekday: 2, local_time: "12:00", content_type: "product_n", product_index: 3, format: "image" }] }).success).toBe(true);
-    expect(gradeSchema.safeParse({ slots: [{ weekday: 2, local_time: "12:00", content_type: "picks_list", product_index: 3 }] }).success).toBe(false);
+  it("producto N exige el número en cada horario; los otros contenidos no lo llevan", () => {
+    const prod = { ...base, content_type: "product_n", format: "image" };
+    expect(campanaSchema.safeParse(prod).success).toBe(false);
+    expect(campanaSchema.safeParse({ ...prod, slots: [{ weekday: 2, local_time: "13:00", product_index: 3 }] }).success).toBe(true);
+    expect(campanaSchema.safeParse({ ...base, slots: [{ weekday: 2, local_time: "13:00", product_index: 3 }] }).success).toBe(false);
   });
 
-  it("no repite día y hora, y la hora tiene que ser HH:MM válida", () => {
-    expect(gradeSchema.safeParse({ slots: [slot, { ...slot, list_ref: "8" }] }).success).toBe(false);
-    for (const hora of ["24:00", "9:00", "10:60", "10"]) expect(gradeSchema.safeParse({ slots: [{ ...slot, local_time: hora }] }).success).toBe(false);
+  it("no repite horario ni grupo, y la hora es HH:MM válida", () => {
+    const h = { weekday: 1, local_time: "10:00" };
+    expect(campanaSchema.safeParse({ ...base, slots: [h, h] }).success).toBe(false);
+    expect(campanaSchema.safeParse({ ...base, targets: [{ destination_id: G }, { destination_id: G }] }).success).toBe(false);
+    for (const hora of ["24:00", "9:00", "10:60", "10"]) {
+      expect(campanaSchema.safeParse({ ...base, slots: [{ weekday: 1, local_time: hora }] }).success).toBe(false);
+    }
+  });
+
+  it("encabezado y pie vacíos se guardan como nulos y se recortan", () => {
+    const r = campanaSchema.parse({ ...base, header_text: "   ", footer_text: "  Pedí por WhatsApp  " });
+    expect(r.header_text).toBeNull();
+    expect(r.footer_text).toBe("Pedí por WhatsApp");
   });
 });
 
@@ -35,8 +55,8 @@ describe("fuente y destino", () => {
   });
 
   it("el destino trae tope 5 y zona de Buenos Aires por defecto, y rechaza una zona inexistente", () => {
-    const d = destinoNuevoSchema.parse({ group_id: "11111111-1111-4111-8111-111111111111", name: "Cantón - Referencias" });
-    expect(d).toMatchObject({ daily_cap: 5, timezone: "America/Argentina/Buenos_Aires", source_id: null });
-    expect(destinoNuevoSchema.safeParse({ group_id: "11111111-1111-4111-8111-111111111111", name: "x", timezone: "Marte/Olimpo" }).success).toBe(false);
+    const d = destinoNuevoSchema.parse({ group_id: G, name: "Cantón - Referencias" });
+    expect(d).toMatchObject({ daily_cap: 5, timezone: "America/Argentina/Buenos_Aires" });
+    expect(destinoNuevoSchema.safeParse({ group_id: G, name: "x", timezone: "Marte/Olimpo" }).success).toBe(false);
   });
 });

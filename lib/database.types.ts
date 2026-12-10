@@ -13798,7 +13798,6 @@ export type Database = {
         Row: {
           contact_id: string;
           created_at: string;
-          destination_id: string;
           id: string;
           organization_id: string;
         };
@@ -13806,14 +13805,12 @@ export type Database = {
         Insert: {
           contact_id: string;
           created_at?: string;
-          destination_id: string;
           id?: string;
           organization_id: string;
         };
         Update: {
           contact_id?: string;
           created_at?: string;
-          destination_id?: string;
           id?: string;
           organization_id?: string;
         };
@@ -13823,13 +13820,6 @@ export type Database = {
             columns: ["contact_id"];
             isOneToOne: false;
             referencedRelation: "contacts";
-            referencedColumns: ["id"];
-          },
-          {
-            foreignKeyName: "publication_approvers_destination_id_fkey";
-            columns: ["destination_id"];
-            isOneToOne: false;
-            referencedRelation: "publication_destinations";
             referencedColumns: ["id"];
           },
           {
@@ -13851,7 +13841,6 @@ export type Database = {
           name: string;
           organization_id: string;
           paused: boolean;
-          source_id: string | null;
           timezone: string;
           updated_at: string;
         };
@@ -13865,7 +13854,6 @@ export type Database = {
           name: string;
           organization_id: string;
           paused?: boolean;
-          source_id?: string | null;
           timezone?: string;
           updated_at?: string;
         };
@@ -13878,7 +13866,6 @@ export type Database = {
           name?: string;
           organization_id?: string;
           paused?: boolean;
-          source_id?: string | null;
           timezone?: string;
           updated_at?: string;
         };
@@ -13904,13 +13891,6 @@ export type Database = {
             referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
-          {
-            foreignKeyName: "publication_destinations_source_id_fkey";
-            columns: ["source_id"];
-            isOneToOne: false;
-            referencedRelation: "publication_sources";
-            referencedColumns: ["id"];
-          },
         ];
       };
       publication_runs: {
@@ -13927,7 +13907,7 @@ export type Database = {
           scheduled_for: string;
           sent_at: string | null;
           sent_message_id: string | null;
-          slot_id: string | null;
+          campaign_slot_id: string | null;
           state: string;
           state_reason: string | null;
           updated_at: string;
@@ -13946,7 +13926,7 @@ export type Database = {
           scheduled_for: string;
           sent_at?: string | null;
           sent_message_id?: string | null;
-          slot_id?: string | null;
+          campaign_slot_id?: string | null;
           state?: string;
           state_reason?: string | null;
           updated_at?: string;
@@ -13964,7 +13944,7 @@ export type Database = {
           scheduled_for?: string;
           sent_at?: string | null;
           sent_message_id?: string | null;
-          slot_id?: string | null;
+          campaign_slot_id?: string | null;
           state?: string;
           state_reason?: string | null;
           updated_at?: string;
@@ -14006,71 +13986,164 @@ export type Database = {
             referencedColumns: ["id"];
           },
           {
-            foreignKeyName: "publication_runs_slot_id_fkey";
-            columns: ["slot_id"];
+            foreignKeyName: "publication_runs_campaign_slot_id_fkey";
+            columns: ["campaign_slot_id"];
             isOneToOne: false;
-            referencedRelation: "publication_slots";
+            referencedRelation: "publication_campaign_slots";
             referencedColumns: ["id"];
           },
         ];
       };
-      publication_slots: {
+      publication_campaigns: {
         Row: {
           approval_mode: string;
-          content_type: string;
           created_at: string;
-          destination_id: string;
-          enabled: boolean;
+          content_type: string;
+          footer_text: string | null;
           format: string;
+          header_text: string | null;
           id: string;
-          list_ref: string | null;
-          local_time: string;
+          name: string;
           organization_id: string;
-          product_index: number | null;
+          paused: boolean;
+          source_id: string | null;
+          stagger_minutes: number;
           updated_at: string;
-          weekday: number;
         };
         ComputedFields: never;
         Insert: {
           approval_mode?: string;
-          content_type: string;
           created_at?: string;
-          destination_id: string;
-          enabled?: boolean;
+          content_type: string;
+          footer_text?: string | null;
           format?: string;
+          header_text?: string | null;
           id?: string;
-          list_ref?: string | null;
-          local_time: string;
+          name: string;
           organization_id: string;
-          product_index?: number | null;
+          paused?: boolean;
+          source_id?: string | null;
+          stagger_minutes?: number;
           updated_at?: string;
-          weekday: number;
         };
         Update: {
           approval_mode?: string;
-          content_type?: string;
           created_at?: string;
-          destination_id?: string;
-          enabled?: boolean;
+          content_type?: string;
+          footer_text?: string | null;
           format?: string;
+          header_text?: string | null;
           id?: string;
-          list_ref?: string | null;
+          name?: string;
+          organization_id?: string;
+          paused?: boolean;
+          source_id?: string | null;
+          stagger_minutes?: number;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "publication_campaigns_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "publication_campaigns_source_id_fkey";
+            columns: ["source_id"];
+            isOneToOne: false;
+            referencedRelation: "publication_sources";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      publication_campaign_slots: {
+        Row: {
+          campaign_id: string;
+          id: string;
+          local_time: string;
+          organization_id: string;
+          product_index: number | null;
+          weekday: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          campaign_id: string;
+          id?: string;
+          local_time: string;
+          organization_id: string;
+          product_index?: number | null;
+          weekday: number;
+        };
+        Update: {
+          campaign_id?: string;
+          id?: string;
           local_time?: string;
           organization_id?: string;
           product_index?: number | null;
-          updated_at?: string;
           weekday?: number;
         };
         Relationships: [
           {
-            foreignKeyName: "publication_slots_destination_id_fkey";
+            foreignKeyName: "publication_campaign_slots_campaign_id_fkey";
+            columns: ["campaign_id"];
+            isOneToOne: false;
+            referencedRelation: "publication_campaigns";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "publication_campaign_slots_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      publication_campaign_targets: {
+        Row: {
+          campaign_id: string;
+          destination_id: string;
+          id: string;
+          list_ref: string | null;
+          organization_id: string;
+          position: number;
+        };
+        ComputedFields: never;
+        Insert: {
+          campaign_id: string;
+          destination_id: string;
+          id?: string;
+          list_ref?: string | null;
+          organization_id: string;
+          position?: number;
+        };
+        Update: {
+          campaign_id?: string;
+          destination_id?: string;
+          id?: string;
+          list_ref?: string | null;
+          organization_id?: string;
+          position?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "publication_campaign_targets_campaign_id_fkey";
+            columns: ["campaign_id"];
+            isOneToOne: false;
+            referencedRelation: "publication_campaigns";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "publication_campaign_targets_destination_id_fkey";
             columns: ["destination_id"];
             isOneToOne: false;
             referencedRelation: "publication_destinations";
             referencedColumns: ["id"];
           },
           {
-            foreignKeyName: "publication_slots_organization_id_fkey";
+            foreignKeyName: "publication_campaign_targets_organization_id_fkey";
             columns: ["organization_id"];
             isOneToOne: false;
             referencedRelation: "organizations";

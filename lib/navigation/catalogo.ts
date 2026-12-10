@@ -843,8 +843,13 @@ export const NAV_CATALOG = [
     label: "Publicações",
     description: "Promoções programadas para grupos de WhatsApp, com aprovação pelo WhatsApp antes de sair.",
     icon: "Megaphone",
-    group: "canais",
+    group: "crm",
+    section: "O dia a dia da venda",
     minRole: "manager",
+    // Módulo POR CLIENTE: só aparece quando a plataforma o liga para a organização. Fora do
+    // sidebar, como toda porta de capacidade (`sidebarGroups` tem de ser igual com ou sem
+    // capacidades, `tests/unit/navegacao-modulos.test.ts`): vive no hub do grupo CRM e no ⌘K.
+    capacidade: "publicaciones",
   },
   {
     // Módulo opcional (ADR-0002, #4227): a porta só existe depois que o dono da

@@ -41,21 +41,21 @@
       "lane": "sitio",
       "col": 0,
       "type": "service",
-      "label": "Site (WordPress): manifesto e listas com preço, só leitura, chave cifrada"
+      "label": "Site do cliente (WordPress hoje): manifesto e listas com preço, só leitura, chave cifrada"
     },
     {
       "id": "tela",
       "lane": "empresa",
       "col": 0,
       "type": "service",
-      "label": "/app/publicaciones: função, grupos, grade, aprovadores, histórico"
+      "label": "/app/publicaciones (módulo por cliente): campanhas, grupos, configuração e hoje"
     },
     {
       "id": "grade",
       "lane": "empresa",
       "col": 1,
       "type": "service",
-      "label": "publication_destinations + publication_slots + publication_approvers (RLS por organização)"
+      "label": "publication_campaigns + _slots + _targets + destinations + approvers (RLS por organização); a grade do grupo é derivada"
     },
     {
       "id": "worker",
@@ -69,14 +69,14 @@
       "lane": "motor",
       "col": 3,
       "type": "service",
-      "label": "Preparo: resolve a célula na fonte e guarda a foto do conteúdo em publication_runs"
+      "label": "Preparo: resolve o conteúdo na fonte, junta cabeçalho e rodapé e guarda a foto em publication_runs"
     },
     {
       "id": "previa",
       "lane": "whatsapp",
       "col": 4,
       "type": "service",
-      "label": "Prévia ao aprovador via cadeia de envio (beginServiceAtOrigin)"
+      "label": "Prévia ao aprovador (uma por variante de conteúdo) pela cadeia de envio"
     },
     {
       "id": "aprovacao",
@@ -112,13 +112,13 @@
       "id": "e0",
       "from": "tela",
       "to": "grade",
-      "label": "grava grade e aprovadores"
+      "label": "grava campanhas, grupos e aprovadores"
     },
     {
       "id": "e1",
       "from": "grade",
       "to": "worker",
-      "label": "corridas do dia por horário"
+      "label": "campanhas e horários por grupo"
     },
     {
       "id": "e2",
