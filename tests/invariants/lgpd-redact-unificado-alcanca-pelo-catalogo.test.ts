@@ -341,6 +341,11 @@ const DECISOES: Record<string, Decisao> = {
     razao:
       "Pesquisa de satisfacao (#4023): a linha guarda a NOTA (1 a 5), o estado e marcas de tempo — nenhum texto e nenhum dado pessoal. A anonimizacao reescreve o CONTATO e a linha passa a apontar para `Cliente Anonimizado #N`, que nao identifica ninguem; o texto da resposta mora em `messages`, que a cascata ja redige (`mensagem_da_resposta_id` e so um ponteiro, sem FK). No expurgo do contato, `contact_id` zera por `on delete set null` e a nota continua servindo a media da empresa. Apagar a linha na anonimizacao destruiria a serie historica de qualidade do atendimento sem proteger ninguem.",
   },
+  publication_approvers: {
+    decidida: "manter",
+    razao:
+      "Publicacoes a grupos (9673): a linha e so o vinculo (organizacao + contato) de quem aprova as publicacoes — nenhum texto e nenhum dado pessoal. A anonimizacao reescreve o CONTATO e a linha passa a apontar para `Cliente Anonimizado #N`, que nao identifica ninguem; o aprovador anonimizado deixa de ser reconhecivel na tela e na pratica sai da aprovacao.",
+  },
   automation_rule_contact_claims: {
     decidida: "manter",
     razao:

@@ -83,6 +83,19 @@ const PROVA_PROPRIA: readonly Excecao[] = [
   { tabela: "google_ads_purchase_destinations", razao: "tests/invariants/google-destinos-venda.test.ts — configuração exclusiva do servidor: anon/authenticated sem leitura ou escrita; duas organizações com a mesma conta externa permanecem invisíveis sob JWT authenticated mesmo se um GRANT de leitura for reintroduzido (RLS sem policy); service_role conserva o acesso." },
   { tabela: "google_ads_reporting_accounts", razao: "tests/invariants/contas-de-relatorio-do-google-ads.test.ts — o servidor lê as contas das duas organizações. Em ambas as direções, o administrador autenticado identifica a própria organização por JWT e recebe 42501 ao ler as credenciais tanto dela quanto da vizinha." },
   { tabela: "relatorios_operacao_diarios", razao: "tests/invariants/relatorios-operacao-diarios-isolamento.test.ts (migration 9400, #4722) — dois tenants reais por JWT: manager e admin leem só os relatórios da própria organização (controle positivo) e ZERO do vizinho; agent e viewer da MESMA organização leem zero (a policy exige manager); authenticated só tem SELECT e anon nada — o delete do gestor vizinho é recusado e a escrita é do servidor; unicidade (organization_id, dia) e CHECK de gerado_por com prova." },
+  ...[
+    "publication_destinations",
+    "publication_campaigns",
+    "publication_campaign_slots",
+    "publication_campaign_targets",
+    "publication_runs",
+    "publication_approvers",
+    "publication_sources",
+  ].map((tabela) => ({
+    tabela,
+    razao:
+      "tests/invariants/publicaciones-aislamiento.test.ts (migration 9673) — duas organizações por JWT authenticated: cada membro lê só as linhas da própria (controle positivo 1 → 0 cross-org, sem filtro de organização na consulta); a sessão não escreve em nenhuma das sete tabelas e anon não lê nenhuma; `publication_sources` (chave do site) recusa até a leitura da própria organização (permission denied), com a linha existindo para o servidor.",
+  })),
   { tabela: "tabela_de_valores_importacoes", razao: "tests/invariants/tabela-de-valores-negociacao.test.ts (migration 9386, #4612) — livro exclusivo do servidor: RLS ligada e NENHUMA policy; membro da própria organização com JWT authenticated recebe permission denied (com controle positivo da mesma sessão lendo tabelas_de_valores); escrita direta de authenticated recusada nas três tabelas da tabela de valores." },
   { tabela: "agencia_clientes", razao: "tests/invariants/agencias.test.ts — JWT authenticated: o cliente não lê o vínculo com a agência (count 0) e, com o módulo desligado, nenhuma policy devolve linha (1 → 0, com controle positivo); a agência só lê/edita o cliente vinculado e nunca a organização irmã." },
   { tabela: "agencia_configuracoes", razao: "tests/invariants/agencias.test.ts — JWT authenticated: com o módulo desligado a configuração da agência some (1 → 0, controle positivo), e a agência não altera a própria autorização nem o limite via PostgREST (42501)." },

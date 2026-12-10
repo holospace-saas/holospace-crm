@@ -94,6 +94,7 @@ export const RECURSOS_DO_CRON = [
   "roteamento",
   "catalogo_do_feed",
   "cadencias",
+  "publicaciones",
 ] as const;
 export type RecursoDoCron = (typeof RECURSOS_DO_CRON)[number];
 
@@ -357,7 +358,11 @@ select
   exists (
     select 1 from modulos_instalados
      where modulo = 'cadencias' and estado = 'ativo'
-  ) as cadencias
+  ) as cadencias,
+  exists (
+    select 1 from organizations
+     where settings -> 'publicaciones' ->> 'enabled' = 'true'
+  ) as publicaciones
 `;
 
 type Retrato = { emUso: Record<RecursoDoCron, boolean>; ate: number };

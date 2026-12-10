@@ -28,6 +28,10 @@ import { telefoniaEmUso } from "@/lib/telefonia/em-uso";
  * perguntam aqui. Desligar não apaga o que foi guardado, e o job que já gravou o
  * snapshot termina. A chave mora em `settings.catalogo.apresentacao`.
  *
+ * `publicaciones`: promoções programadas em grupos de WhatsApp com aprovação. Módulo POR CLIENTE:
+ * entra desligado e só a plataforma o liga, em `settings.publicaciones.enabled`; depende de um
+ * site de conteúdo que cada cliente precisa ter. Nenhum módulo de instalação o governa.
+ *
  * `capacidade_do_produto` (#3472) é o campo opcional do catálogo: a capacidade
  * que uma loja de celulares cadastra não faz sentido para uma clínica, então a
  * tela, a API, a planilha e a busca do agente perguntam aqui antes de mostrá-lo.
@@ -40,6 +44,7 @@ export const CAPACIDADES_DA_ORGANIZACAO = [
   "cadencias",
   "apresentacao_do_catalogo",
   "capacidade_do_produto",
+  "publicaciones",
 ] as const;
 export type CapacidadeDaOrganizacao = (typeof CAPACIDADES_DA_ORGANIZACAO)[number];
 
@@ -60,6 +65,7 @@ const MODULO_DA_CAPACIDADE: Record<CapacidadeDaOrganizacao, ModuloOpcional | nul
   cadencias: "cadencias",
   apresentacao_do_catalogo: null,
   capacidade_do_produto: null,
+  publicaciones: null,
 };
 
 function objeto(v: unknown): Record<string, unknown> | null {
@@ -100,6 +106,7 @@ export function capacidadesLigadas(
   }
   if (objeto(objeto(settings)?.catalogo)?.apresentacao === true) daEmpresa.push("apresentacao_do_catalogo");
   if (objeto(objeto(settings)?.catalogo)?.capacidade === true) daEmpresa.push("capacidade_do_produto");
+  if (objeto(objeto(settings)?.publicaciones)?.enabled === true) daEmpresa.push("publicaciones");
   return daEmpresa;
 }
 

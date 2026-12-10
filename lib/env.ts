@@ -93,6 +93,8 @@ const diasDeRetencao = (nome: string, padrao: number) =>
 const schema = z.object({
   // Node
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  // Solo desarrollo: deja al módulo de publicaciones leer un sitio en localhost (ver lib/publicaciones/guarda.ts). Ignorado en producción.
+  PUBLICACIONES_PERMITIR_LOCAL: z.enum(["0", "1"]).optional(),
 
   // Supabase — obrigatórias sempre (até pra dev local)
   NEXT_PUBLIC_SUPABASE_URL: requiredAlways("NEXT_PUBLIC_SUPABASE_URL").url(),

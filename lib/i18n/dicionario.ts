@@ -32,6 +32,7 @@
  * do que estava.
  */
 import { TEXTOS_CADENCIAS } from "./cadencias";
+import { TEXTOS_PUBLICACIONES } from "./publicaciones";
 import { TEXTOS_CADENCIAS_ORIGINAIS } from "./cadencias-originais";
 import { entradaDoCatalogo } from "./catalogos";
 import type { Idioma } from "./idiomas";
@@ -152,6 +153,7 @@ export const DICIONARIO: Traducoes = {
   ...TEXTOS_MIDIA_DO_PASSO_DO_FOLLOWUP,
   ...TEXTOS_CADENCIAS_ORIGINAIS,
   ...TEXTOS_CADENCIAS,
+  ...TEXTOS_PUBLICACIONES,
   // Operação do dia e relatório diário (lib/operacao, app/app/operacao).
   "não registrado": { es: "no registrado" },
   "outros": { es: "otros" },

@@ -1,0 +1,334 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  rodarPublicaciones,
+  type CorridaFila,
+  type DestinoActivo,
+  type Efectos,
+  type EstadoDeCorrida,
+  type Repo,
+  type SlotDeDestino,
+} from "./ejecucion";
+import { FuenteError } from "./fuente";
+
+const TZ = "America/Argentina/Buenos_Aires";
+const ORG = "org-1";
+
+function slot(o: Partial<SlotDeDestino> = {}): SlotDeDestino {
+  return {
+    id: "slot-1",
+    weekday: 1, // lunes: 14/12/2026
+    local_time: "10:00",
+    enabled: true,
+    content_type: "price_list_general",
+    product_index: null,
+    list_ref: "7",
+    format: "text",
+    approval_mode: "manual",
+    grupo_aprobacion: null,
+    campaign_id: "camp-1",
+    campaign_name: "Lista Importados · Texto",
+    source_id: "src-1",
+    header_text: null,
+    footer_text: null,
+    ...o,
+  };
+}
+
+function destino(o: Partial<DestinoActivo> = {}): DestinoActivo {
+  return {
+    id: "dest-1",
+    organizationId: ORG,
+    channelSessionId: "ses-1",
+    name: "Holspace",
+    dailyCap: 5,
+    timezone: TZ,
+    paused: false,
+    group: { chatId: "1203@g.us", conversationId: "conv-grupo", enabled: true },
+    slots: [slot()],
+    aprobador: { contactId: "diego", conversationId: "conv-diego" },
+    ...o,
+  };
+}
+
+function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?: number; hermana?: string | null } = {}) {
+  const corridas: CorridaFila[] = [];
+  const respuestas: Array<string | null> = [];
+  const enviados: string[] = [];
+  const previews: string[] = [];
+  const leidas: string[] = [];
+  let ritmoPermite = true;
+  let resolver: () => Promise<{ texto: string; pieza: null; origen: { lista: string | null; produto: number | null } }> = async () => ({
+    texto: "*Lista Holspace*\nMalbec $12.500",
+    pieza: null,
+    origen: { lista: "Lista", produto: null },
+  });
+  let sentToday = opciones.enviadasHoy ?? 0;
+
+  const repo: Repo = {
+    orgsConFuncion: async () => [ORG],
+    destinos: async () => [d],
+    crearCorrida: async (c) => {
+      if (corridas.some((x) => x.slotId === c.slotId && x.localDate === c.localDate)) return null;
+      const f: CorridaFila = { id: `run-${corridas.length + 1}`, organizationId: c.organizationId, destinationId: c.destinationId, slotId: c.slotId, localDate: c.localDate, scheduledFor: c.scheduledFor, state: "preparing", content: null, previewMessageId: null };
+      corridas.push(f);
+      return f;
+    },
+    corridasAbiertas: async () => corridas.filter((c) => ["preparing", "awaiting_approval", "approved"].includes(c.state)).map((c) => ({ ...c })),
+    cambiarEstado: async (id, desde, parche) => {
+      const c = corridas.find((x) => x.id === id);
+      if (!c || !desde.includes(c.state)) return false;
+      if (parche.state) c.state = parche.state as EstadoDeCorrida;
+      if ("content" in parche) c.content = parche.content;
+      if ("preview_message_id" in parche) c.previewMessageId = parche.preview_message_id ?? null;
+      return true;
+    },
+    enviadasHoy: async () => sentToday,
+    manualesHoy: async () => opciones.manualesHoy ?? 0,
+    respuestasA: async (conv) => {
+      leidas.push(conv);
+      return [...respuestas];
+    },
+    vistaPreviaDeHermana: async () => opciones.hermana ?? null,
+  };
+
+  const fx: Efectos = {
+    resolver: async () => resolver(),
+    guardarPieza: async () => null,
+    enviarVistaPrevia: async (_d, c) => {
+      previews.push(c.id);
+      return `preview-${c.id}`;
+    },
+    enviarAlGrupo: async (_d, c) => {
+      enviados.push(c.id);
+      sentToday++;
+      return { messageId: `msg-${c.id}`, fallo: false };
+    },
+    ritmo: async () => ritmoPermite,
+  };
+
+  return {
+    repo,
+    fx,
+    corridas,
+    respuestas,
+    enviados,
+    previews,
+    leidas,
+    ritmo: (v: boolean) => (ritmoPermite = v),
+    fuente: (f: typeof resolver) => (resolver = f),
+  };
+}
+
+// 14/12/2026 10:00 en Buenos Aires = 13:00 UTC. El preparo empieza 45 min antes.
+const T = (hhmm: string) => new Date(`2026-12-14T${hhmm}:00Z`);
+
+describe("ciclo de una publicación", () => {
+  it("antes de la ventana de preparo no existe corrida; adentro, nace una sola", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("11:00"));
+    expect(w.corridas).toHaveLength(0);
+    await rodarPublicaciones(w.repo, w.fx, T("12:20"));
+    await rodarPublicaciones(w.repo, w.fx, T("12:21"));
+    expect(w.corridas).toHaveLength(1);
+  });
+
+  it("flujo manual: prepara, pide aprobación, aprueba con 'ok' y publica una sola vez", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect(w.corridas[0]?.state).toBe("awaiting_approval");
+    expect(w.previews).toEqual(["run-1"]);
+    expect(w.enviados).toHaveLength(0);
+
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    expect(w.corridas[0]?.state).toBe("approved");
+    expect(w.enviados).toHaveLength(0); // aún no es la hora
+
+    const r = await rodarPublicaciones(w.repo, w.fx, T("13:01"));
+    expect(r.enviadas).toBe(1);
+    expect(w.corridas[0]?.state).toBe("sent");
+    await rodarPublicaciones(w.repo, w.fx, T("13:02"));
+    expect(w.enviados).toEqual(["run-1"]); // no se repite
+  });
+
+  it("'no' rechaza y nunca se publica", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("No");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    await rodarPublicaciones(w.repo, w.fx, T("13:05"));
+    expect(w.corridas[0]?.state).toBe("rejected");
+    expect(w.enviados).toHaveLength(0);
+  });
+
+  it("respuestas que no son 'ok' ni 'no' no deciden nada", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("cambiá el precio", null, "ok gracias");
+    await rodarPublicaciones(w.repo, w.fx, T("12:50"));
+    expect(w.corridas[0]?.state).toBe("awaiting_approval");
+  });
+
+  it("sin aprobación a tiempo vence y no sale nada", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    const r = await rodarPublicaciones(w.repo, w.fx, T("13:31"));
+    expect(r.vencidas).toBe(1);
+    expect(w.corridas[0]?.state).toBe("expired");
+    expect(w.enviados).toHaveLength(0);
+  });
+
+  it("aprobada pero pasada la tolerancia: vence en vez de salir tarde", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    await rodarPublicaciones(w.repo, w.fx, T("13:31"));
+    expect(w.corridas[0]?.state).toBe("expired");
+    expect(w.enviados).toHaveLength(0);
+  });
+
+  it("si el contenido no está disponible, la corrida falla con el motivo y no se pide aprobación", async () => {
+    const w = mundo(destino());
+    w.fuente(async () => {
+      throw new FuenteError("sitio_no_responde");
+    });
+    const r = await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect(r.falladas).toBe(1);
+    expect(w.corridas[0]?.state).toBe("failed");
+    expect(w.previews).toHaveLength(0);
+  });
+
+  it("destino pausado o grupo apagado: no se crea nada", async () => {
+    const a = mundo(destino({ paused: true }));
+    await rodarPublicaciones(a.repo, a.fx, T("12:30"));
+    expect(a.corridas).toHaveLength(0);
+    const b = mundo(destino({ group: { chatId: "1203@g.us", conversationId: "conv-grupo", enabled: false } }));
+    await rodarPublicaciones(b.repo, b.fx, T("12:30"));
+    expect(b.corridas).toHaveLength(0);
+  });
+
+  it("sin conversación del grupo o sin aprobador, falla antes de enviar nada", async () => {
+    const a = mundo(destino({ group: { chatId: "1203@g.us", conversationId: null, enabled: true } }));
+    await rodarPublicaciones(a.repo, a.fx, T("12:30"));
+    expect(a.corridas[0]?.state).toBe("failed");
+    const b = mundo(destino({ aprobador: null }));
+    await rodarPublicaciones(b.repo, b.fx, T("12:30"));
+    expect(b.corridas[0]?.state).toBe("failed");
+    expect(b.previews).toHaveLength(0);
+  });
+
+  it("modo automático: sale sin vista previa", async () => {
+    const w = mundo(destino({ slots: [slot({ approval_mode: "auto" })] }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect(w.corridas[0]?.state).toBe("approved");
+    expect(w.previews).toHaveLength(0);
+    await rodarPublicaciones(w.repo, w.fx, T("13:01"));
+    expect(w.enviados).toHaveLength(1);
+  });
+
+  it("el tope diario cuenta lo enviado y lo que la persona mandó a mano", async () => {
+    const w = mundo(destino({ dailyCap: 5 }), { enviadasHoy: 3, manualesHoy: 2 });
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    await rodarPublicaciones(w.repo, w.fx, T("13:01"));
+    expect(w.corridas[0]?.state).toBe("skipped");
+    expect(w.enviados).toHaveLength(0);
+  });
+
+  it("si el ritmo del número no permite, espera y no pierde la corrida", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    w.ritmo(false);
+    await rodarPublicaciones(w.repo, w.fx, T("13:01"));
+    expect(w.corridas[0]?.state).toBe("approved");
+    w.ritmo(true);
+    await rodarPublicaciones(w.repo, w.fx, T("13:02"));
+    expect(w.corridas[0]?.state).toBe("sent");
+  });
+
+  it("un envío que lanza no se reintenta solo: queda fallado", async () => {
+    const w = mundo(destino({ slots: [slot({ approval_mode: "auto" })] }));
+    w.fx.enviarAlGrupo = async () => {
+      throw new Error("red");
+    };
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    const r = await rodarPublicaciones(w.repo, w.fx, T("13:01"));
+    expect(r.falladasAlEnviar).toBe(1);
+    expect(w.corridas[0]?.state).toBe("failed");
+    await rodarPublicaciones(w.repo, w.fx, T("13:02"));
+    expect(w.corridas[0]?.state).toBe("failed");
+  });
+
+  it("la pieza que no se puede guardar falla la corrida", async () => {
+    const w = mundo(destino({ slots: [slot({ content_type: "picks_list", list_ref: null, format: "image" })] }));
+    w.fuente(async () => ({
+      texto: "x",
+      pieza: { url: "https://a/b.png", nombre: "b.png", bytes: 10, mime: "image/png" },
+      origen: { lista: null, produto: null },
+    }) as never);
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect(w.corridas[0]?.state).toBe("failed");
+    expect(w.previews).toHaveLength(0);
+  });
+});
+
+describe("campañas: encabezado, pie, escalonado y aprobación compartida", () => {
+  it("encabezado y pie rodean el contenido en el texto que sale", async () => {
+    const w = mundo(destino({ slots: [slot({ header_text: "Lista del día", footer_text: "Pedí por WhatsApp" })] }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect((w.corridas[0]?.content as { texto: string }).texto).toBe("Lista del día\n\n*Lista Holspace*\nMalbec $12.500\n\nPedí por WhatsApp");
+  });
+
+  it("el grupo escalonado sale 5 minutos después: su corrida nace a la hora corrida", async () => {
+    const w = mundo(destino({ slots: [slot({ offset_minutes: 5 })] }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:19"));
+    expect(w.corridas).toHaveLength(0);
+    await rodarPublicaciones(w.repo, w.fx, T("12:21"));
+    expect(w.corridas[0]?.scheduledFor.toISOString()).toBe("2026-12-14T13:05:00.000Z");
+  });
+
+  it("si otro grupo de la campaña ya mandó la vista previa, se reutiliza y no se pide aprobación de nuevo", async () => {
+    const w = mundo(destino(), { hermana: "preview-de-otro-grupo" });
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect(w.previews).toHaveLength(0);
+    expect(w.corridas[0]).toMatchObject({ state: "awaiting_approval", previewMessageId: "preview-de-otro-grupo" });
+  });
+
+  describe("grupo de aprobación", () => {
+    const conGrupo = (g: SlotDeDestino["grupo_aprobacion"], aprobador: DestinoActivo["aprobador"] = { contactId: "diego", conversationId: "conv-diego" }) =>
+      destino({ slots: [slot({ grupo_aprobacion: g })], aprobador });
+
+    it("lee las respuestas en el grupo de aprobación y no en el chat del aprobador; la primera decide", async () => {
+      const w = mundo(conGrupo({ conversationId: "conv-aprob", enabled: true }));
+      await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+      expect(w.corridas[0]?.state).toBe("awaiting_approval");
+      w.respuestas.push("no", "ok");
+      await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+      expect(w.leidas.at(-1)).toBe("conv-aprob");
+      expect(w.corridas[0]?.state).toBe("rejected");
+      expect(w.enviados).toHaveLength(0);
+    });
+
+    it("aprobada en el grupo, publica; funciona aunque la organización no tenga aprobador", async () => {
+      const w = mundo(conGrupo({ conversationId: "conv-aprob", enabled: true }, null));
+      await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+      w.respuestas.push("ok");
+      await rodarPublicaciones(w.repo, w.fx, T("12:45"));
+      await rodarPublicaciones(w.repo, w.fx, T("13:00"));
+      expect(w.corridas[0]?.state).toBe("sent");
+      expect(w.enviados).toEqual(["run-1"]);
+    });
+
+    it("si el grupo de aprobación se apagó, no manda nada ni cae al chat del aprobador", async () => {
+      const w = mundo(conGrupo({ conversationId: "conv-aprob", enabled: false }));
+      await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+      expect(w.corridas[0]?.state).toBe("failed");
+      expect(w.previews).toHaveLength(0);
+    });
+  });
+});

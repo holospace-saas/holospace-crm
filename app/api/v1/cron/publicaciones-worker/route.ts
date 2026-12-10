@@ -1,0 +1,80 @@
+/**
+ * GET/POST /api/v1/cron/publicaciones-worker — una pasada del ciclo de publicaciones a grupos
+ * (preparar, pedir y leer la aprobación, enviar), minuto a minuto desde el scheduler.
+ *
+ * La lógica vive en `lib/publicaciones/ejecucion.ts`; esta ruta solo autentica, llama y audita
+ * CUANDO HUBO EFECTO. Una pasada que no hizo nada no es mutación y no ocupa una fila de
+ * auditoría (el scheduler la corre 1.440 veces por día).
+ *
+ * El piso ocioso (`recursoOcioso("publicaciones")`) la saca de la ruta antes de tocar la base
+ * cuando ninguna organización encendió la función.
+ */
+import { randomUUID } from "node:crypto";
+import type { NextRequest } from "next/server";
+
+import { fail, ok } from "@/lib/api/wrappers";
+import { audit } from "@/lib/audit";
+import { autorizaCron } from "@/lib/auth/cron-auth";
+import { recursoOcioso } from "@/lib/cron/piso-ocioso";
+import { logger } from "@/lib/logger";
+import { idsDeOrgsParadas } from "@/lib/organizacao/operante";
+import { crearEfectos } from "@/lib/publicaciones/efectos";
+import { rodarPublicaciones } from "@/lib/publicaciones/ejecucion";
+import { crearRepo } from "@/lib/publicaciones/repo-supabase";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * Los pasos de NIVEL SUPERIOR que corren después del portón del piso ocioso. La cerca
+ * `tests/unit/cron-passa-pelo-portao.test.ts` compara esta lista con el archivo.
+ */
+const PASSOS_DEPOIS_DO_PORTAO = ["let resultado", "try", "const huboEfecto", "if (huboEfecto)", "return"] as const;
+void PASSOS_DEPOIS_DO_PORTAO;
+
+async function handle(req: NextRequest): Promise<Response> {
+  const requestId = randomUUID();
+
+  if (!autorizaCron(req)) {
+    return fail("forbidden", "Cron secret missing or invalid.", 403, { requestId });
+  }
+
+  if (await recursoOcioso("publicaciones")) return ok({ pulado: "recurso_ocioso" }, { requestId });
+
+  let resultado;
+  try {
+    const admin = createAdminClient();
+    // Organización suspendida, redactada o archivada no publica: se la saca antes de preparar nada.
+    const paradas = new Set(await idsDeOrgsParadas(admin));
+    const repo = crearRepo(admin);
+    const operantes: typeof repo = {
+      ...repo,
+      orgsConFuncion: async () => (await repo.orgsConFuncion()).filter((id) => !paradas.has(id)),
+    };
+    resultado = await rodarPublicaciones(operantes, crearEfectos(admin), new Date());
+  } catch (err) {
+    logger.error("[publicaciones-worker] pasada falló", { requestId, error: err instanceof Error ? err.message : String(err) });
+    return fail("internal_error", "Failed to run publications round.", 500, { requestId });
+  }
+
+  const huboEfecto = resultado.creadas + resultado.preparadas + resultado.falladas + resultado.aprobadas + resultado.rechazadas + resultado.vencidas + resultado.enviadas + resultado.falladasAlEnviar > 0;
+  if (huboEfecto) {
+    void audit({
+      action: "cron.publicaciones_worker",
+      organizationId: null,
+      bypassedRls: true,
+      metadata: resultado as unknown as Record<string, unknown>,
+      requestId,
+    });
+  }
+
+  return ok(resultado, { requestId });
+}
+
+export async function GET(req: NextRequest): Promise<Response> {
+  return handle(req);
+}
+
+export async function POST(req: NextRequest): Promise<Response> {
+  return handle(req);
+}
