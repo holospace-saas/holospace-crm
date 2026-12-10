@@ -18,7 +18,7 @@ type Tipo = "price_list_general" | "picks_list" | "product_n";
 type Formato = "text" | "image" | "reel";
 
 type Horario = { weekday: number; local_time: string; product_index: number | null };
-function Pieza({ url, mime }: { url: string | null; mime: string | null }) {
+function Pieza({ url, mime }: { url?: string | null; mime?: string | null }) {
   if (!url || !mime) return null;
   if (mime.startsWith("video/")) return <video src={url} controls preload="metadata" className="max-h-80 rounded-md" />;
   return <img src={url} alt="" className="max-h-80 rounded-md" />;
