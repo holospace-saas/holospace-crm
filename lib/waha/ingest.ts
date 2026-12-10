@@ -901,6 +901,9 @@ async function ingerirMensagemDeGrupo(
       // também tem as menções que o celular escreveu.
       mencoes: mencoesDoGrupo(p),
       rawType: p.type ?? null,
+      // O "Responder" do WhatsApp: a aprovação de uma publicação num grupo é a
+      // resposta citada à vista prévia, e sem este vínculo ela nunca era vista.
+      citadaExternalId: citacaoDoPayload(p)?.id ?? null,
     });
   } catch (err) {
     logger.error("waha.ingest: mensagem de grupo não gravada", {

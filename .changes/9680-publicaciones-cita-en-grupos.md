@@ -1,0 +1,1 @@
+Las respuestas citadas ("Responder" de WhatsApp) en grupos ahora se vinculan con la mensagem citada (`reply_to_message_id`). Sin esto, la aprobación de una publicación respondida en el grupo de aprobación nunca se veía.
