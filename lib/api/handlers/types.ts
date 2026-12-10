@@ -123,6 +123,13 @@ export interface HandlerCtx {
    * exemplo). Sem o campo, o handler cai na heurística de sempre.
    */
   via?: "session" | "token";
+  /**
+   * Publicação a grupo que UMA PESSOA já aprovou (módulo Publicações a grupos): a trava do modo de
+   * teste do canal existe para a IA e a automação não escreverem ao público antes da abertura, e
+   * aqui quem decide o destino e o texto é a pessoa que aprovou, para um grupo que a organização
+   * ligou de propósito. Contexto do servidor (`lib/publicaciones/efectos.ts`), nunca do corpo.
+   */
+  publicacionAprobada?: boolean;
   /** Módulo `amigo`: a escrita vem do turno do agente (contexto do servidor, nunca do corpo). */
   amigoAgentExecution?: boolean;
   amigoAgentToolIds?: readonly string[];

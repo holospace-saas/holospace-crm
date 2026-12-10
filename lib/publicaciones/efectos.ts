@@ -145,12 +145,12 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       if (slot.grupo_aprobacion) {
         if (!slot.grupo_aprobacion.enabled || !slot.grupo_aprobacion.conversationId) throw new Error("grupo_de_aprobacion_no_disponible");
         conversationId = slot.grupo_aprobacion.conversationId;
-        ctx = { organization_id: d.organizationId, actor: { type: "webhook_source", id: clave }, internalMessageId: idDeterministico(clave), requestId: clave };
+        ctx = { organization_id: d.organizationId, actor: { type: "webhook_source", id: clave }, internalMessageId: idDeterministico(clave), requestId: clave, publicacionAprobada: true };
       } else {
         if (!d.aprobador) throw new Error("sin_aprobador");
         const boundary = await beginServiceAtOrigin(db, d.organizationId, d.aprobador.contactId, d.channelSessionId);
         conversationId = boundary.conversation_id;
-        ctx = { organization_id: d.organizationId, serviceBoundary: boundary, actor: { type: "webhook_source", id: clave }, internalMessageId: idDeterministico(clave), requestId: clave };
+        ctx = { organization_id: d.organizationId, serviceBoundary: boundary, actor: { type: "webhook_source", id: clave }, internalMessageId: idDeterministico(clave), requestId: clave, publicacionAprobada: true };
       }
       const m = await enviar(ctx, conversationId, contenido, texto, rutaVistaPrevia || null, {
         source: "publicaciones_preview",
@@ -169,6 +169,7 @@ export function crearEfectos(db: SupabaseClient): Efectos {
         actor: { type: "webhook_source", id: clave },
         internalMessageId: idDeterministico(clave),
         requestId: clave,
+        publicacionAprobada: true,
       };
       const ruta = contenido.arquivos[0]?.storage_path ?? null;
       const m = await enviar(ctx, d.group.conversationId, contenido, contenido.texto, ruta, {
