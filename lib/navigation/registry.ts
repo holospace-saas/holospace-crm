@@ -170,8 +170,10 @@ export function sidebarGroups(
   capacidades?: readonly CapacidadeDaOrganizacao[],
   modulosConectados?: readonly ModuloConectadoNoMenu[],
 ): Array<{ group: NavGroup; items: NavDestination[] }> {
+  // Sem lista = sem capacidades: uma porta de capacidade que sobe ao menu lateral só aparece
+  // quando a organização a tem ligada (sem lista, a saída é a de uma organização sem módulos).
   const visible = new Set<string>(
-    destinosDaInterface(settings, isPlatformAdmin, role, modulos, capacidades).map((d) => d.href),
+    destinosDaInterface(settings, isPlatformAdmin, role, modulos, capacidades ?? []).map((d) => d.href),
   );
   const grupos = NAV_GROUPS.map((group) => ({
     group,

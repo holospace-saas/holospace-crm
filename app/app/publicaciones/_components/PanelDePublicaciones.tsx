@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/hooks/i18n/useT";
+import { tagDeIdioma } from "@/lib/i18n/datas";
+import { useIdioma } from "@/lib/i18n/IdiomaProvider";
 
 type Traductor = ReturnType<typeof useT>;
 type Tipo = "price_list_general" | "picks_list" | "product_n";
@@ -216,6 +218,7 @@ export function PanelDePublicaciones({ podeCriarFonte }: { podeCriarFonte: boole
 
 function Hoy({ corridas, destinos, onCambio }: { corridas: Corrida[]; destinos: Destino[]; onCambio: () => void }) {
   const t = useT();
+  const idioma = useIdioma();
   const nombreDelGrupo = (id: string) => destinos.find((d) => d.id === id)?.name ?? "";
   // Una tarjeta por campaña, horario y día: la aprobación vale para todos los grupos con el mismo contenido.
   const tarjetas = useMemo(() => {
@@ -250,7 +253,7 @@ function Hoy({ corridas, destinos, onCambio }: { corridas: Corrida[]; destinos: 
         return (
           <Card key={c.id} className="space-y-2 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-medium">{c.campaign_name ?? ""} · {new Date(c.scheduled_for).toLocaleString()}</div>
+              <div className="font-medium">{c.campaign_name ?? ""} · {new Date(c.scheduled_for).toLocaleString(tagDeIdioma(idioma), { dateStyle: "short", timeStyle: "short", hour12: false })}</div>
               <Badge variant={c.state === "failed" ? "warning" : "neutral"}>{nombreDelEstado(t, c.state)}</Badge>
             </div>
             <div className="text-sm text-muted-foreground">{grupo.map((x) => `${nombreDelGrupo(x.destination_id)} (${nombreDelEstado(t, x.state)})`).join(" · ")}</div>
@@ -273,12 +276,14 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
   const t = useT();
   const [b, setB] = useState<Borrador | null>(null);
   const [listas, setListas] = useState<Lista[]>([]);
+  const [listasFalla, setListasFalla] = useState(false);
   const fuente = b?.source_id;
 
   useEffect(() => {
     setListas([]);
+    setListasFalla(false);
     if (!fuente) return;
-    void api<{ listas: Lista[] }>(`/api/v1/publicaciones/fuentes/${fuente}/manifiesto`).then((m) => setListas(m.listas)).catch(() => undefined);
+    void api<{ listas: Lista[] }>(`/api/v1/publicaciones/fuentes/${fuente}/manifiesto`).then((m) => setListas(m.listas)).catch(() => setListasFalla(true));
   }, [fuente]);
 
   async function guardar() {
@@ -330,7 +335,7 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
           <Card key={c.id} className="space-y-1 p-4">
             <div className="flex items-center justify-between gap-2"><b>{c.name}</b><Badge variant={c.paused ? "warning" : "success"}>{c.paused ? t("Em pausa") : t("Ativa")}</Badge></div>
             <div className="text-sm text-muted-foreground">{nombreDelTipo(t, c.content_type)} · {nombreDelFormato(t, c.format)}</div>
-            <div className="text-sm text-muted-foreground">{[...new Set(c.slots.map((s) => hhmm(s.local_time)))].join(", ")} · {c.targets.length} {t("grupos")}</div>
+            <div className="text-sm text-muted-foreground">{[...new Set(c.slots.map((s) => hhmm(s.local_time)))].join(", ")} · {c.targets.length} {c.targets.length === 1 ? t("grupo") : t("grupos")}</div>
             <div className="flex gap-2 pt-1">
               <Button size="sm" variant="outline" onClick={() => setB(aBorrador(c))}>{t("Editar")}</Button>
               <Button size="sm" variant="ghost" onClick={() => void pausar(c)}>{c.paused ? t("Retomar") : t("Pausar")}</Button>
@@ -408,6 +413,7 @@ function Campanas({ campanas, destinos, fuentes, onCambio }: { campanas: Campana
                 </div>
               );
             })}
+            {listasFalla && b.content_type === "price_list_general" && <p className="text-sm text-destructive">{t("Não foi possível ler as listas do site. Teste a conexão em Configuração.")}</p>}
             <div className="flex items-center gap-2 text-sm">
               <Label>{t("Minutos entre um grupo e outro")}</Label>
               <Input className="w-16" value={String(b.stagger_minutes)} onChange={(e) => set({ stagger_minutes: Math.max(0, Math.min(60, Number(e.target.value) || 0)) })} />

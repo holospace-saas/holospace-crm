@@ -1,4 +1,3 @@
-import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 
 import { requireAuth, resolveActiveOrg } from "@/lib/auth/server";
@@ -8,8 +7,9 @@ import { createAdminClient } from "@/lib/supabase/admin";
 
 import { PanelDePublicaciones } from "./_components/PanelDePublicaciones";
 
+import { tituloDaTelaDoApp } from "@/lib/i18n/titulo-da-tela-do-app";
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = { title: "Publicações" };
+export const generateMetadata = () => tituloDaTelaDoApp((t) => t("Publicações"));
 
 export default async function PublicacionesPage() {
   const user = await requireAuth();
