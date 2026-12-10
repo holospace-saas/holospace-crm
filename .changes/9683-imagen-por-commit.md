@@ -1,1 +1,7 @@
-Imágenes en GHCR con una etiqueta por commit de main (`sha-<7>-amd64`): el servidor de Holospace baja exactamente el commit que se publica, sin compilar en la Mac ni subir la imagen.
+---
+impacto: nada_mudou
+secao: adicionado
+titulo: Imagens publicadas com uma etiqueta por commit da main
+---
+
+As imagens por arquitetura publicadas em pushes à `main` ganham a etiqueta `sha-<7>-amd64` (e `-arm64`). Quem implanta por pull baixa exatamente o commit que publica, em vez de depender de `main`/`latest`, que se movem.
