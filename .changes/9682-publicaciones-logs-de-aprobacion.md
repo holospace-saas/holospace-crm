@@ -1,0 +1,1 @@
+Publicaciones a grupos: log en el instante en que entra un OK/NO a un grupo (`publicaciones.respuesta_recibida`: chat, mensaje, qué se entendió, si venía citado), log de cada revisión de aprobación (`publicaciones.revision_de_aprobacion`) y de la aprobación (`publicaciones.aprobada`).

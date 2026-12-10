@@ -13,6 +13,7 @@
  * Principio de seguridad: ante cualquier duda NO se publica. Una corrida que no se aprobó a
  * tiempo, que no pasa las reglas o cuyo contenido no está disponible, no sale.
  */
+import { logger } from "@/lib/logger";
 import { interpretarRespuesta } from "./aprobacion";
 import { corridasDoDia, fechaLocalDe, fechaLocalComoTexto, inicioDoPreparo, instanteDoSlot, type SlotDaGrade } from "./calendario";
 import { armarTexto, conteudoDePublicacaoSchema, type ConteudoDePublicacao } from "./contenido";
@@ -213,11 +214,20 @@ async function leerRespuesta(repo: Repo, d: DestinoActivo, c: CorridaFila, now: 
     return;
   }
   const respuestas = await repo.respuestasA(conv, c.previewMessageId, new Date(c.scheduledFor.getTime() - 24 * 3600_000));
+  logger.info("publicaciones.revision_de_aprobacion", {
+    corrida_id: c.id,
+    hora: c.scheduledFor.toISOString(),
+    respuestas_candidatas: respuestas.length,
+    entendidas: respuestas.map((t) => interpretarRespuesta(t)),
+  });
   // La primera respuesta que decide, en orden de llegada, gana; el resto no cambia nada.
   for (const texto of respuestas) {
     const v = interpretarRespuesta(texto);
     if (v === "aprobar") {
-      if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "approved", approved_at: now })) r.aprobadas++;
+      if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "approved", approved_at: now })) {
+        r.aprobadas++;
+        logger.info("publicaciones.aprobada", { corrida_id: c.id, hora: c.scheduledFor.toISOString() });
+      }
       return;
     }
     if (v === "rechazar") {
