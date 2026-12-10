@@ -19,6 +19,10 @@ export type CodigoDeErro =
   | "fonte_nao_encontrada"
   | "destino_nao_encontrado"
   | "destino_ja_existe"
+  | "contacto_nao_encontrado"
+  | "aprobador_ja_existe"
+  | "corrida_nao_encontrada"
+  | "corrida_nao_pendente"
   | "fonte_ja_existe"
   | "erro_ao_gravar";
 
@@ -260,4 +264,109 @@ export function funcionActiva(settings: unknown): boolean {
   const p = (settings as Record<string, unknown>).publicaciones;
   if (!p || typeof p !== "object" || Array.isArray(p)) return false;
   return (p as Record<string, unknown>).enabled === true;
+}
+
+
+export async function listarAprobadores(db: SupabaseClient, organizationId: string, destinoId: string) {
+  const { data, error } = await db
+    .from("publication_approvers")
+    .select("id, contact_id, created_at, contacts(name, display_name)")
+    .eq("organization_id", organizationId)
+    .eq("destination_id", destinoId)
+    .order("created_at");
+  if (error) falhou(error);
+  return data ?? [];
+}
+
+export async function agregarAprobador(db: SupabaseClient, ctx: Contexto, destinoId: string, contactId: string) {
+  const { data: destino, error: e1 } = await db.from("publication_destinations").select("id").eq("organization_id", ctx.organizationId).eq("id", destinoId).maybeSingle();
+  if (e1) falhou(e1);
+  if (!destino) throw new PublicacionError("destino_nao_encontrado");
+  const { data: contacto, error: e2 } = await db.from("contacts").select("id").eq("organization_id", ctx.organizationId).eq("id", contactId).maybeSingle();
+  if (e2) falhou(e2);
+  if (!contacto) throw new PublicacionError("contacto_nao_encontrado");
+  const { data, error } = await db
+    .from("publication_approvers")
+    .insert({ organization_id: ctx.organizationId, destination_id: destinoId, contact_id: contactId })
+    .select("id, contact_id, destination_id")
+    .single();
+  if (error || !data) falhou(error, "aprobador_ja_existe");
+  await audit({
+    action: "publicaciones.aprobador_agregado",
+    organizationId: ctx.organizationId,
+    actorUserId: ctx.actorUserId,
+    resourceType: "publication_approver",
+    resourceId: data.id,
+    requestId: ctx.requestId,
+    metadata: { destination_id: destinoId, contact_id: contactId },
+  });
+  return data;
+}
+
+export async function quitarAprobador(db: SupabaseClient, ctx: Contexto, destinoId: string, contactId: string) {
+  const { data, error } = await db
+    .from("publication_approvers")
+    .delete()
+    .eq("organization_id", ctx.organizationId)
+    .eq("destination_id", destinoId)
+    .eq("contact_id", contactId)
+    .select("id");
+  if (error) falhou(error);
+  if (!data || data.length === 0) throw new PublicacionError("contacto_nao_encontrado");
+  await audit({
+    action: "publicaciones.aprobador_quitado",
+    organizationId: ctx.organizationId,
+    actorUserId: ctx.actorUserId,
+    resourceType: "publication_approver",
+    resourceId: data[0]?.id,
+    requestId: ctx.requestId,
+    metadata: { destination_id: destinoId, contact_id: contactId },
+  });
+}
+
+/** Corridas recientes de la organización (hoy y últimos días), con el destino. Sin el contenido completo. */
+export async function listarCorridas(db: SupabaseClient, organizationId: string, desdeFecha: string) {
+  const { data, error } = await db
+    .from("publication_runs")
+    .select("id, destination_id, slot_id, local_date, scheduled_for, state, state_reason, approved_at, sent_at")
+    .eq("organization_id", organizationId)
+    .gte("local_date", desdeFecha)
+    .order("scheduled_for", { ascending: false })
+    .limit(200);
+  if (error) falhou(error);
+  return data ?? [];
+}
+
+/**
+ * Aprobar o rechazar a mano desde la pantalla (alternativa a responder por WhatsApp).
+ * Compare-and-set: solo cambia si la corrida sigue esperando aprobación; si el cron o el
+ * aprobador la resolvieron antes, queda 409 y no se pisa nada.
+ */
+export async function resolverCorrida(db: SupabaseClient, ctx: Contexto, corridaId: string, decision: "aprobar" | "rechazar") {
+  const parche =
+    decision === "aprobar"
+      ? { state: "approved", approved_at: new Date().toISOString() }
+      : { state: "rejected", state_reason: "rechazada_en_pantalla" };
+  const { data, error } = await db
+    .from("publication_runs")
+    .update(parche)
+    .eq("organization_id", ctx.organizationId)
+    .eq("id", corridaId)
+    .eq("state", "awaiting_approval")
+    .select("id, state");
+  if (error) falhou(error);
+  if (!data || data.length === 0) {
+    const { data: existe } = await db.from("publication_runs").select("id").eq("organization_id", ctx.organizationId).eq("id", corridaId).maybeSingle();
+    throw new PublicacionError(existe ? "corrida_nao_pendente" : "corrida_nao_encontrada");
+  }
+  await audit({
+    action: "publicaciones.corrida_resuelta",
+    organizationId: ctx.organizationId,
+    actorUserId: ctx.actorUserId,
+    resourceType: "publication_run",
+    resourceId: corridaId,
+    requestId: ctx.requestId,
+    metadata: { decision },
+  });
+  return data[0];
 }

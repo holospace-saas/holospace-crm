@@ -9,6 +9,10 @@ const STATUS: Record<CodigoDeErro, number> = {
   fonte_nao_encontrada: 404,
   destino_nao_encontrado: 404,
   destino_ja_existe: 409,
+  contacto_nao_encontrado: 404,
+  aprobador_ja_existe: 409,
+  corrida_nao_encontrada: 404,
+  corrida_nao_pendente: 409,
   fonte_ja_existe: 409,
   erro_ao_gravar: 500,
 };
@@ -19,6 +23,10 @@ const MENSAJE: Record<CodigoDeErro, string> = {
   fonte_nao_encontrada: "La fuente de contenido no existe en esta organización.",
   destino_nao_encontrado: "El destino no existe en esta organización.",
   destino_ja_existe: "Ese grupo ya es un destino de publicaciones.",
+  contacto_nao_encontrado: "El contacto no existe en esta organización.",
+  aprobador_ja_existe: "Ese contacto ya aprueba este destino.",
+  corrida_nao_encontrada: "La publicación no existe en esta organización.",
+  corrida_nao_pendente: "Esa publicación ya no está esperando aprobación.",
   fonte_ja_existe: "Ya hay una fuente con esa dirección.",
   erro_ao_gravar: "No se pudo guardar. Probá de nuevo.",
 };
