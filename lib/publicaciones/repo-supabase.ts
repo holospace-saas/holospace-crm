@@ -268,6 +268,7 @@ export function crearRepo(db: SupabaseClient): Repo {
     },
 
     async respuestasA(conversationId, previewMessageId, desde) {
+      // 1) Las respuestas citadas ("Responder") a esta vista previa: siempre valen.
       const { data, error } = await db
         .from("messages")
         .select("body, created_at")
@@ -276,7 +277,39 @@ export function crearRepo(db: SupabaseClient): Repo {
         .gte("created_at", desde.toISOString())
         .order("created_at");
       revisar(error, "respuestas");
-      return ((data ?? []) as Array<{ body: string | null }>).map((m) => m.body);
+      const citadas = (data ?? []) as Array<{ body: string | null; created_at: string }>;
+      // 2) Sin citar: el "OK" suelto que llega a continuación de la vista previa vale solo
+      // si esta es la ÚLTIMA vista previa del grupo (no hay otra mandada después); así nunca
+      // es ambiguo a cuál publicación responde. Lo aceptado sigue siendo un OK/NO de verdad
+      // (`interpretarRespuesta`), no cualquier charla del grupo.
+      const { data: vp, error: errVp } = await db
+        .from("messages")
+        .select("created_at")
+        .eq("id", previewMessageId)
+        .maybeSingle();
+      revisar(errVp, "respuestas_vista_previa");
+      const desdeVp = (vp as { created_at: string } | null)?.created_at;
+      if (!desdeVp) return citadas.map((m) => m.body);
+      const { count: posteriores, error: errPost } = await db
+        .from("messages")
+        .select("id", { count: "exact", head: true })
+        .eq("conversation_id", conversationId)
+        .eq("direction", "outbound")
+        .gt("created_at", desdeVp)
+        .eq("metadata->>source", "publicaciones");
+      revisar(errPost, "respuestas_vistas_posteriores");
+      if ((posteriores ?? 0) > 0) return citadas.map((m) => m.body);
+      const { data: sueltas, error: errSueltas } = await db
+        .from("messages")
+        .select("body, created_at")
+        .eq("conversation_id", conversationId)
+        .eq("direction", "inbound")
+        .gt("created_at", desdeVp)
+        .order("created_at");
+      revisar(errSueltas, "respuestas_sueltas");
+      const todas = [...citadas, ...((sueltas ?? []) as Array<{ body: string | null; created_at: string }>)];
+      todas.sort((a, b) => a.created_at.localeCompare(b.created_at));
+      return todas.map((m) => m.body);
     },
   };
 }

@@ -46,6 +46,19 @@ const ligado = (extra: Partial<NonNullable<Awaited<ReturnType<IngestDeGrupoDb["g
 });
 
 describe("gravarMensagemDeGrupo", () => {
+  it("resposta citada: grava reply_to_message_id com a mensagem citada da MESMA conversa", async () => {
+    const d = { ...db(ligado()), resolverCitada: vi.fn(async () => "msg-citada") };
+    await gravarMensagemDeGrupo(d, entrada({ citadaExternalId: "3EB0B2746C1774C09293FE" }));
+    expect(d.resolverCitada).toHaveBeenCalledWith(ORG, "v", "3EB0B2746C1774C09293FE");
+    expect(d.inserirMensagem.mock.calls[0]![0]).toMatchObject({ reply_to_message_id: "msg-citada" });
+  });
+  it("sem citação, ou citada que não existe: a mensagem entra solta, como sempre", async () => {
+    const d = { ...db(ligado()), resolverCitada: vi.fn(async () => null) };
+    await gravarMensagemDeGrupo(d, entrada({ citadaExternalId: "3EB0B2746C1774C09293FE" }));
+    await gravarMensagemDeGrupo(d, entrada({ externalId: "ext-2" }));
+    for (const c of d.inserirMensagem.mock.calls) expect(c[0]).not.toHaveProperty("reply_to_message_id");
+    expect(d.resolverCitada).toHaveBeenCalledTimes(1);
+  });
   it("grupo desligado: descarta sem gravar nada", async () => {
     const d = db(null);
     await expect(gravarMensagemDeGrupo(d, entrada())).resolves.toBe("grupo_desligado");

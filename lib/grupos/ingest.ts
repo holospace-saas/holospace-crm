@@ -60,9 +60,22 @@ export interface EntradaDeGrupo {
    * "Baixar" saía com o nome gerado. Ausente ou vazio, a chave não entra.
    */
   nomeDoArquivo?: string | null;
+  /**
+   * O id da mensagem que esta responde (o "Responder" do WhatsApp), como veio no
+   * payload. Sem ele a resposta num grupo entrava solta e nada podia ligá-la à
+   * mensagem respondida (a aprovação de uma publicação depende disso).
+   */
+  citadaExternalId?: string | null;
 }
 
 export interface IngestDeGrupoDb {
+  /**
+   * O id (`messages.id`) da mensagem CITADA, presa à MESMA conversa e organização.
+   * O id do WhatsApp chega em formas diferentes (cru `3EB0…` das mensagens nossas,
+   * `<flag>_<grupo>_<id>[_<participante>]` das recebidas): quem implementa casa
+   * pelos pedaços que parecem um id de mensagem. Opcional: sem ele não há vínculo.
+   */
+  resolverCitada?(org: string, conversationId: string, citadaExternalId: string): Promise<string | null>;
   grupoLigado(
     org: string,
     session: string,
@@ -191,6 +204,10 @@ export async function gravarMensagemDeGrupo(
   // grava `metadata` sem a chave, byte a byte como antes.
   const mencoes = e.mencoes?.length ? await db.rotulosDasMencoes(e.organizationId, e.mencoes) : [];
   const agora = new Date().toISOString();
+  const citadaId =
+    e.citadaExternalId && db.resolverCitada
+      ? await db.resolverCitada(e.organizationId, conversationId, e.citadaExternalId)
+      : null;
   const resultado = await db.inserirMensagem({
     organization_id: e.organizationId,
     conversation_id: conversationId,
@@ -206,6 +223,7 @@ export async function gravarMensagemDeGrupo(
     sent_via: "external_device",
     sent_at: e.sentAt,
     delivered_at: e.direction === "inbound" ? agora : null,
+    ...(citadaId ? { reply_to_message_id: citadaId } : {}),
     metadata: {
       // `body` NÃO é reescrito (#3566): o texto cru do provedor fica com o
       // `@<lid>` e quem resolve é a exibição (`textoComMencoesResolvidas`). O
@@ -381,6 +399,40 @@ export function criarIngestDeGrupoDb(admin: SupabaseClient): IngestDeGrupoDb {
           causa: error.message,
         });
       }
+    },
+
+    async resolverCitada(org, conversationId, citadaExternalId) {
+      // Os pedaços do id que parecem um id de mensagem do WhatsApp (20+ caracteres):
+      // descarta a bandeira (`true`/`false`), o grupo (`@g.us`) e o participante (`@lid`).
+      const pedacos = citadaExternalId.split("_").filter((x) => x.length >= 16 && !x.includes("@"));
+      const formas = [...new Set([citadaExternalId, ...pedacos])];
+      const { data, error } = await admin
+        .from("messages")
+        .select("id")
+        .eq("organization_id", org)
+        .eq("conversation_id", conversationId)
+        .in("external_id", formas)
+        .limit(1)
+        .maybeSingle();
+      if (error) {
+        logger.warn("[grupos.ingest] não consegui ler a mensagem citada", { causa: error.message });
+        return null;
+      }
+      if (data) return (data as { id: string }).id;
+      // A recebida de outro participante é gravada COMPLETA (`false_<grupo>_<id>_<participante>`):
+      // casa pelo id no meio.
+      for (const bare of pedacos) {
+        const { data: meio } = await admin
+          .from("messages")
+          .select("id")
+          .eq("organization_id", org)
+          .eq("conversation_id", conversationId)
+          .like("external_id", `%\\_${bare}%`)
+          .limit(1)
+          .maybeSingle();
+        if (meio) return (meio as { id: string }).id;
+      }
+      return null;
     },
 
     async inserirMensagem(row) {
