@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Antes de subir uma branch (que vira PR), roda os testes afetados pelo que ela muda em
+# relação à `main`. Liga sozinho: `sincronizar.sh` (platform-ops) aponta `core.hooksPath`
+# para `.githooks` em todo clone que tem esta pasta.
+#
+# Push de tag ou de exclusão não roda nada. Escape consciente: `git push --no-verify`.
+set -uo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+roda=0
+while read -r ref_local sha_local _ref_remota _sha_remoto; do
+  case "$ref_local" in refs/heads/*) ;; *) continue ;; esac
+  [ "$sha_local" = 0000000000000000000000000000000000000000 ] && continue
+  roda=1
+done
+[ "$roda" = 1 ] || exit 0
+git -C "$ROOT" fetch -q origin main 2>/dev/null || true
+exec bash "$ROOT/scripts/probar-afectado.sh" "$(git -C "$ROOT" merge-base HEAD origin/main)"
