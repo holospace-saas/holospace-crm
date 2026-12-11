@@ -111,6 +111,12 @@ export interface Efectos {
   enviarAlGrupo(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao): Promise<{ messageId: string; fallo: boolean }>;
   /** Pide permiso al motor de ritmo del número; si lo da, queda registrado como envío. */
   ritmo(destino: DestinoActivo, now: Date): Promise<boolean>;
+  /**
+   * Responde en la conversación de aprobación, citando la vista previa, qué se decidió. Una sola
+   * vez por vista previa y decisión (idempotente): las corridas hermanas que se deciden después
+   * con la misma respuesta no repiten el aviso.
+   */
+  avisarDecision(destino: DestinoActivo, slot: SlotDeDestino, corrida: CorridaFila, decision: "aprobar" | "rechazar", texto: string): Promise<void>;
 }
 
 export interface Resultado {
@@ -202,7 +208,48 @@ async function preparar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFil
   }
 }
 
-async function leerRespuesta(repo: Repo, d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<void> {
+/**
+ * Los grupos que salen con ESTA vista previa: los de la campaña en el mismo horario y, en listas
+ * de precios, con la misma lista (cada lista tiene su propia vista previa). Cada uno a su hora,
+ * con el escalonamiento de la campaña. Grupo pausado o apagado no cuenta: no va a salir.
+ */
+export function gruposDeLaVistaPrevia(destinos: readonly DestinoActivo[], slot: SlotDeDestino, c: CorridaFila): Array<{ nombre: string; hora: Date }> {
+  const out: Array<{ nombre: string; hora: Date }> = [];
+  for (const d of destinos) {
+    if (d.paused || !d.group.enabled) continue;
+    const s = d.slots.find((x) => x.id === slot.id && x.enabled && (slot.content_type !== "price_list_general" || x.list_ref === slot.list_ref));
+    if (!s) continue;
+    const hoy = fechaLocalDe(c.scheduledFor, d.timezone);
+    const corrida = corridasDoDia([s], hoy, d.timezone)[0];
+    if (corrida) out.push({ nombre: d.name, hora: corrida.scheduledFor });
+  }
+  return out.sort((a, b) => a.hora.getTime() - b.hora.getTime() || a.nombre.localeCompare(b.nombre));
+}
+
+/** El aviso que se responde en la conversación de aprobación cuando llega el OK o el NO. */
+export function textoDelAviso(decision: "aprobar" | "rechazar", campana: string, grupos: ReadonlyArray<{ nombre: string; hora: Date }>, timezone: string): string {
+  const hora = (h: Date) => new Intl.DateTimeFormat("es-AR", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(h);
+  if (decision === "rechazar") {
+    if (grupos.length === 1) return `❌ Rechazada: «${campana}» no se publica hoy a las ${hora(grupos[0]!.hora)} en el grupo ${grupos[0]!.nombre}.`;
+    return `❌ Rechazada: «${campana}» no se publica hoy en ninguno de sus ${grupos.length} grupos.`;
+  }
+  if (grupos.length === 1) return `✅ Aprobada: «${campana}» se publica hoy a las ${hora(grupos[0]!.hora)} en el grupo ${grupos[0]!.nombre}.`;
+  return [`✅ Aprobada: «${campana}» se publica hoy en ${grupos.length} grupos:`, ...grupos.map((g) => `• ${g.nombre}, ${hora(g.hora)}`)].join("\n");
+}
+
+async function avisar(fx: Efectos, destinos: readonly DestinoActivo[], d: DestinoActivo, slot: SlotDeDestino, c: CorridaFila, decision: "aprobar" | "rechazar"): Promise<void> {
+  const grupos = gruposDeLaVistaPrevia(destinos, slot, c);
+  if (grupos.length === 0) grupos.push({ nombre: d.name, hora: c.scheduledFor });
+  try {
+    await fx.avisarDecision(d, slot, c, decision, textoDelAviso(decision, slot.campaign_name, grupos, d.timezone));
+    logger.info("publicaciones.aviso_de_decision", { corrida_id: c.id, decision, grupos: grupos.length });
+  } catch (e) {
+    // El aviso es informativo: si no sale, la decisión ya quedó tomada y la publicación sigue igual.
+    logger.warn("publicaciones.aviso_de_decision_fallido", { corrida_id: c.id, decision, error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+async function leerRespuesta(repo: Repo, fx: Efectos, destinos: readonly DestinoActivo[], d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<void> {
   if (!dentro(now, c)) {
     if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "expired", state_reason: "sin_aprobacion_a_tiempo" })) r.vencidas++;
     return;
@@ -227,11 +274,15 @@ async function leerRespuesta(repo: Repo, d: DestinoActivo, c: CorridaFila, now: 
       if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "approved", approved_at: now })) {
         r.aprobadas++;
         logger.info("publicaciones.aprobada", { corrida_id: c.id, hora: c.scheduledFor.toISOString() });
+        if (slot) await avisar(fx, destinos, d, slot, c, "aprobar");
       }
       return;
     }
     if (v === "rechazar") {
-      if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "rejected", state_reason: "rechazada_por_el_aprobador" })) r.rechazadas++;
+      if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "rejected", state_reason: "rechazada_por_el_aprobador" })) {
+        r.rechazadas++;
+        if (slot) await avisar(fx, destinos, d, slot, c, "rechazar");
+      }
       return;
     }
   }
@@ -299,7 +350,7 @@ export async function rodarPublicaciones(repo: Repo, fx: Efectos, now: Date): Pr
       const d = porId.get(c.destinationId);
       if (!d) continue;
       if (c.state === "preparing") await preparar(repo, fx, d, c, now, r);
-      else if (c.state === "awaiting_approval") await leerRespuesta(repo, d, c, now, r);
+      else if (c.state === "awaiting_approval") await leerRespuesta(repo, fx, destinos, d, c, now, r);
       else if (c.state === "approved") await enviar(repo, fx, d, c, now, r);
     }
   }
