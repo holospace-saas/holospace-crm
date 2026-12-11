@@ -2,16 +2,29 @@
  * de negócio é inventado. Não prova RLS/HTTP Supabase (há casos SQL/UX separados). */
 import pg from "pg";
 import { pgComoSupabase } from "../pg-como-supabase";
+/** O adaptador manda a consulta como OBJETO (`{ text, values, types }`) para receber data
+ * e hora como texto, igual ao PostgREST. O transporte repassa o objeto inteiro: abrir em
+ * `(sql, valores)` perderia os parâmetros e os tipos (10/12/2026). */
+type Consulta = string | pg.QueryConfig;
+function abrir(consulta: Consulta, valores?: unknown[]): { sql: string; params: unknown[] } {
+  return typeof consulta === "string"
+    ? { sql: consulta, params: valores ?? [] }
+    : { sql: consulta.text, params: valores ?? consulta.values ?? [] };
+}
+function executar(client: pg.Client, consulta: Consulta, valores?: unknown[]) {
+  return typeof consulta === "string" ? client.query(consulta, valores ?? []) : client.query(consulta);
+}
 export function novaConexaoDeCadencias(): pg.Client {
   const porta = Number(process.env.TEST_DB_PORT);
   if (!process.env.TEST_DB_CONTAINER || !Number.isInteger(porta) || porta < 1024 || porta > 65535) throw new Error("cadencias_exige_banco_descartavel_do_harness");
   return new pg.Client({ host: "127.0.0.1", port: porta, user: "postgres", password: "postgres", database: "postgres" });
 }
 export function adminEmConexao(client: pg.Client, hooks: { antes?: (sql: string, valores: unknown[]) => Promise<void>; depois?: (sql: string, valores: unknown[]) => Promise<void> } = {}) {
-  const transporte = { query: async (sql: string, valores: unknown[] = []) => {
-    await hooks.antes?.(sql, valores);
-    const result = await client.query(sql, valores);
-    await hooks.depois?.(sql, valores);
+  const transporte = { query: async (consulta: Consulta, valores?: unknown[]) => {
+    const { sql, params } = abrir(consulta, valores);
+    await hooks.antes?.(sql, params);
+    const result = await executar(client, consulta, valores);
+    await hooks.depois?.(sql, params);
     return result;
   } };
   return pgComoSupabase(transporte as unknown as pg.Pool);
@@ -37,12 +50,12 @@ export async function esperarBarreira(b: ReturnType<typeof barreira>) {
  * JWT dele, então a RLS decide como no PostgREST. Use uma conexão só para isto:
  * a transação por consulta não pode se intercalar com outra no mesmo client. */
 export function sessaoEmConexao(client: pg.Client, userId: () => string) {
-  const transporte = { query: async (sql: string, valores: unknown[] = []) => {
+  const transporte = { query: async (consulta: Consulta, valores?: unknown[]) => {
     await client.query("begin");
     try {
       await client.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: userId(), role: "authenticated" })]);
       await client.query("set local role authenticated");
-      const result = await client.query(sql, valores);
+      const result = await executar(client, consulta, valores);
       await client.query("commit");
       return result;
     } catch (erro) { await client.query("rollback"); throw erro; }
