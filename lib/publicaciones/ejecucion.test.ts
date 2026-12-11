@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  gruposDeLaVistaPrevia,
   rodarPublicaciones,
+  textoDelAviso,
   type CorridaFila,
   type DestinoActivo,
   type Efectos,
@@ -9,6 +11,7 @@ import {
   type Repo,
   type SlotDeDestino,
 } from "./ejecucion";
+import { interpretarRespuesta } from "./aprobacion";
 import { FuenteError } from "./fuente";
 
 const TZ = "America/Argentina/Buenos_Aires";
@@ -57,6 +60,8 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
   const enviados: string[] = [];
   const previews: string[] = [];
   const leidas: string[] = [];
+  const avisos: Array<{ corrida: string; decision: string; texto: string }> = [];
+  let avisoFalla = false;
   let ritmoPermite = true;
   let resolver: () => Promise<{ texto: string; pieza: null; origen: { lista: string | null; produto: number | null } }> = async () => ({
     texto: "*Lista Holspace*\nMalbec $12.500",
@@ -105,6 +110,10 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
       return { messageId: `msg-${c.id}`, fallo: false };
     },
     ritmo: async () => ritmoPermite,
+    avisarDecision: async (_d, _s, c, decision, texto) => {
+      if (avisoFalla) throw new Error("canal caído");
+      avisos.push({ corrida: c.id, decision, texto });
+    },
   };
 
   return {
@@ -115,6 +124,8 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
     enviados,
     previews,
     leidas,
+    avisos,
+    avisoFalla: (v: boolean) => (avisoFalla = v),
     ritmo: (v: boolean) => (ritmoPermite = v),
     fuente: (f: typeof resolver) => (resolver = f),
   };
@@ -329,6 +340,90 @@ describe("campañas: encabezado, pie, escalonado y aprobación compartida", () =
       await rodarPublicaciones(w.repo, w.fx, T("12:30"));
       expect(w.corridas[0]?.state).toBe("failed");
       expect(w.previews).toHaveLength(0);
+    });
+  });
+});
+
+describe("aviso en la conversación de aprobación al decidir", () => {
+  it("con el OK avisa una sola vez qué se publica, dónde y a qué hora", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect(w.avisos).toHaveLength(0);
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    await rodarPublicaciones(w.repo, w.fx, T("12:41"));
+    expect(w.avisos).toEqual([
+      { corrida: "run-1", decision: "aprobar", texto: "✅ Aprobada: «Lista Importados · Texto» se publica hoy a las 10:00 en el grupo Holspace." },
+    ]);
+  });
+
+  it("con el NO avisa que no se publica", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("no");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    expect(w.avisos).toEqual([
+      { corrida: "run-1", decision: "rechazar", texto: "❌ Rechazada: «Lista Importados · Texto» no se publica hoy a las 10:00 en el grupo Holspace." },
+    ]);
+  });
+
+  it("una respuesta que no decide no avisa nada", async () => {
+    const w = mundo(destino());
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("después lo miro");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    expect(w.avisos).toHaveLength(0);
+  });
+
+  it("si el aviso no sale, la publicación aprobada sale igual", async () => {
+    const w = mundo(destino());
+    w.avisoFalla(true);
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    expect(w.corridas[0]?.state).toBe("approved");
+    await rodarPublicaciones(w.repo, w.fx, T("13:00"));
+    expect(w.enviados).toEqual(["run-1"]);
+  });
+
+  it("el propio aviso, que cita la vista previa, nunca se lee como un OK o un NO", () => {
+    const grupos = [{ nombre: "Holspace", hora: T("13:00") }, { nombre: "Grupo B", hora: T("13:05") }];
+    for (const n of [1, 2]) {
+      expect(interpretarRespuesta(textoDelAviso("aprobar", "Lista", grupos.slice(0, n), TZ))).toBe("otra");
+      expect(interpretarRespuesta(textoDelAviso("rechazar", "Lista", grupos.slice(0, n), TZ))).toBe("otra");
+    }
+  });
+
+  describe("varios grupos en la campaña", () => {
+    const grupo = (id: string, nombre: string, o: Partial<SlotDeDestino> = {}, d: Partial<DestinoActivo> = {}) =>
+      destino({ id, name: nombre, slots: [slot(o)], ...d });
+    const corrida: CorridaFila = {
+      id: "run-1", organizationId: ORG, destinationId: "a", slotId: "slot-1", localDate: "2026-12-14",
+      scheduledFor: T("13:00"), state: "awaiting_approval", content: null, previewMessageId: "p-1",
+    };
+
+    it("lista cada grupo con su hora escalonada; deja afuera el pausado, el apagado y el de otra lista", () => {
+      const destinos = [
+        grupo("c", "Grupo C", { offset_minutes: 10 }),
+        grupo("a", "Holspace"),
+        grupo("b", "Grupo B", { offset_minutes: 5 }),
+        grupo("d", "Pausado", { offset_minutes: 15 }, { paused: true }),
+        grupo("e", "Apagado", { offset_minutes: 20 }, { group: { chatId: "x@g.us", conversationId: "conv-x", enabled: false } }),
+        grupo("f", "Otra lista", { list_ref: "9" }),
+        grupo("g", "Otra campaña", { id: "slot-2" }),
+      ];
+      const grupos = gruposDeLaVistaPrevia(destinos, slot(), corrida);
+      expect(textoDelAviso("aprobar", "Lista Importados", grupos, TZ)).toBe(
+        "✅ Aprobada: «Lista Importados» se publica hoy en 3 grupos:\n• Holspace, 10:00\n• Grupo B, 10:05\n• Grupo C, 10:10",
+      );
+      expect(textoDelAviso("rechazar", "Lista Importados", grupos, TZ)).toBe("❌ Rechazada: «Lista Importados» no se publica hoy en ninguno de sus 3 grupos.");
+    });
+
+    it("fuera de las listas de precios, todos los grupos del horario comparten la vista previa", () => {
+      const s = (o: Partial<SlotDeDestino> = {}) => ({ content_type: "product_n" as const, product_index: 3, ...o });
+      const destinos = [grupo("a", "Holspace", s({ list_ref: null })), grupo("b", "Grupo B", s({ list_ref: "otra", offset_minutes: 5 }))];
+      const grupos = gruposDeLaVistaPrevia(destinos, slot(s({ list_ref: null })), corrida);
+      expect(grupos.map((g) => g.nombre)).toEqual(["Holspace", "Grupo B"]);
     });
   });
 });

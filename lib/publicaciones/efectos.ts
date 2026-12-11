@@ -161,6 +161,33 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       return m.id;
     },
 
+    async avisarDecision(d, slot, c, decision, texto) {
+      if (!c.previewMessageId) return;
+      // Una clave por vista previa y decisión: el mismo id de mensaje en cada intento, así las
+      // corridas hermanas (otros grupos de la campaña) no repiten el aviso.
+      const clave = `publicaciones:aviso:${c.previewMessageId}:${decision}`;
+      let conversationId: string;
+      let ctx: HandlerCtx;
+      if (slot.grupo_aprobacion) {
+        if (!slot.grupo_aprobacion.enabled || !slot.grupo_aprobacion.conversationId) return;
+        conversationId = slot.grupo_aprobacion.conversationId;
+        ctx = { organization_id: d.organizationId, actor: { type: "webhook_source", id: clave }, internalMessageId: idDeterministico(clave), requestId: clave, publicacionAprobada: true };
+      } else {
+        if (!d.aprobador) return;
+        const boundary = await beginServiceAtOrigin(db, d.organizationId, d.aprobador.contactId, d.channelSessionId);
+        conversationId = boundary.conversation_id;
+        ctx = { organization_id: d.organizationId, serviceBoundary: boundary, actor: { type: "webhook_source", id: clave }, internalMessageId: idDeterministico(clave), requestId: clave, publicacionAprobada: true };
+      }
+      const m = await sendMessageHandler(db, ctx, {
+        conversation_id: conversationId,
+        type: "text",
+        body: texto,
+        reply_to_message_id: c.previewMessageId,
+        metadata: { source: "publicaciones_aviso", publication_run_id: c.id, decision, idempotency_key: clave },
+      });
+      if (m.status === "failed") throw new Error("aviso_rechazado");
+    },
+
     async enviarAlGrupo(d, c, contenido) {
       if (!d.group.conversationId) throw new Error("grupo_sin_conversacion");
       const clave = `publicaciones:envio:${c.id}`;
