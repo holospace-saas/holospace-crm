@@ -32,7 +32,32 @@
  * duas linhas têm caso próprio. O instrumento é medido antes de medir.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type pg from "pg";
+import pg from "pg";
+
+/**
+ * O PostgREST devolve data e hora como TEXTO; o `pg` as converteria em `Date`. Com `Date`,
+ * código de produção que ordena por `created_at` com `localeCompare` estoura aqui e funciona
+ * no Supabase (Publicações, 10/12/2026). E texto, não `Date` reconvertido: o `Date` só guarda
+ * milissegundos, e quem compara `timestamptz` por IGUALDADE perderia os microssegundos.
+ * Os OIDs: 1082 date, 1114 timestamp, 1184 timestamptz. O resto segue o parser do PRÓPRIO
+ * pool (há teste que configura bytea como texto nele), e só na falta dele o global do `pg`.
+ */
+const TEXTO_CRU = new Set([1082, 1114, 1184]);
+const tiposPorPool = new WeakMap<pg.Pool, { getTypeParser: typeof pg.types.getTypeParser }>();
+function tiposComoPostgrest(pool: pg.Pool): { getTypeParser: typeof pg.types.getTypeParser } {
+  let tipos = tiposPorPool.get(pool);
+  if (!tipos) {
+    const doPool = (pool as unknown as { options?: { types?: { getTypeParser: typeof pg.types.getTypeParser } } })
+      .options?.types;
+    const base = doPool ?? pg.types;
+    tipos = {
+      getTypeParser: ((oid: number, formato?: "text" | "binary") =>
+        TEXTO_CRU.has(oid) ? (v: string) => v : base.getTypeParser(oid, formato)) as typeof pg.types.getTypeParser,
+    };
+    tiposPorPool.set(pool, tipos);
+  }
+  return tipos;
+}
 
 interface ErroPg {
   message: string;
@@ -209,11 +234,29 @@ function projecaoSql(
   return { sql, temEmbed };
 }
 
-/** Forma temporal usada pelos claims antigos: a condição continua no SQL. */
+/**
+ * `coluna is null or coluna <op> valor` — a única forma de `.or()` implementada. Nasceu dos claims
+ * antigos (`lt`/`lte`); `neq` nasceu das respostas de aprovação de Publicações
+ * (`sent_via.is.null,sent_via.neq.automation`: o OK escrito no telefone conectado vale, o envio do
+ * próprio sistema não). Qualquer outra forma estoura.
+ */
 function ouTemporal(expressao: string): { coluna: string; operador: string; valor: string } {
-  const m = /^([a-z_][a-z0-9_]*)\.is\.null,\1\.(lt|lte)\.(.+)$/.exec(expressao);
+  const m = /^([a-z_][a-z0-9_]*)\.is\.null,\1\.(lt|lte|neq)\.(.+)$/.exec(expressao);
   if (!m) return naoImplementado(`or(${expressao})`);
-  return { coluna: m[1]!, operador: m[2] === "lt" ? "<" : "<=", valor: m[3]! };
+  const operador = m[2] === "lt" ? "<" : m[2] === "lte" ? "<=" : "<>";
+  return { coluna: m[1]!, operador, valor: m[3]! };
+}
+
+/**
+ * A coluna como o PostgREST a entende: `coluna` ou o caminho JSON `coluna->>chave` (um nível,
+ * texto). Nasceu de `.eq("metadata->>source", ...)` em Publicações. Outra forma estoura em vez de
+ * virar um nome de coluna que não existe.
+ */
+function colunaSql(c: string): string {
+  if (/^[a-z_][a-z0-9_]*$/.test(c)) return `"${c}"`;
+  const m = /^([a-z_][a-z0-9_]*)->>([a-z_][a-z0-9_]*)$/.exec(c);
+  if (!m) return naoImplementado(`coluna ${c}`);
+  return `"${m[1]}"->>'${m[2]}'`;
 }
 
 class ConsultaPg<T> implements PromiseLike<RespostaFalsa<T[]>> {
@@ -348,14 +391,15 @@ class ConsultaPg<T> implements PromiseLike<RespostaFalsa<T[]>> {
     const valores: unknown[] = [];
     const onde = this.filtros.map(([op, c, v]) => {
       // `is` não gasta placeholder: a palavra entra inline.
-      if (op === "is") return `"${c}" is ${literalDeIs(v)}`;
-      if (op === "is not") return `"${c}" is not ${literalDeIs(v)}`;
+      const col = colunaSql(c);
+      if (op === "is") return `${col} is ${literalDeIs(v)}`;
+      if (op === "is not") return `${col} is not ${literalDeIs(v)}`;
       valores.push(v);
       // `= any` recebe o array inteiro num placeholder só; os demais operadores
       // são infixos comuns.
-      if (op === "= any") return `"${c}" = any($${valores.length})`;
-      if (op === "not = any") return `not ("${c}" = any($${valores.length}))`;
-      return `"${c}" ${op} $${valores.length}`;
+      if (op === "= any") return `${col} = any($${valores.length})`;
+      if (op === "not = any") return `not (${col} = any($${valores.length}))`;
+      return `${col} ${op} $${valores.length}`;
     });
     if (this.ou) {
       valores.push(this.ou.valor);
@@ -376,7 +420,7 @@ class ConsultaPg<T> implements PromiseLike<RespostaFalsa<T[]>> {
     this.fkReversa = await fksReversas(this.pool, this.tabela, this.colunas);
     const { texto, valores } = this.montar();
     try {
-      const r = await this.pool.query(texto, valores);
+      const r = await this.pool.query({ text: texto, values: valores, types: tiposComoPostgrest(this.pool) });
       return { rows: r.rows as T[], error: null };
     } catch (e) {
       return { rows: [], error: erroDe(e) };
@@ -479,7 +523,7 @@ class InsercaoPg<T> implements PromiseLike<RespostaFalsa<null>> {
   async single(): Promise<RespostaFalsa<T>> {
     try {
       const { texto, valores } = await this.montar();
-      const r = await this.pool.query(texto, valores);
+      const r = await this.pool.query({ text: texto, values: valores, types: tiposComoPostgrest(this.pool) });
       return { data: (r.rows[0] ?? null) as T, error: null };
     } catch (e) {
       return { data: null, error: erroDe(e) };
@@ -597,7 +641,7 @@ class AtualizacaoPg<T> implements PromiseLike<RespostaFalsa<unknown>> {
   async maybeSingle(): Promise<RespostaFalsa<T>> {
     try {
       const { texto, valores } = await this.montar();
-      const r = await this.pool.query(texto, valores);
+      const r = await this.pool.query({ text: texto, values: valores, types: tiposComoPostgrest(this.pool) });
       if (r.rows.length > 1) {
         return { data: null, error: { message: "multiple rows returned", code: "PGRST116" } };
       }
