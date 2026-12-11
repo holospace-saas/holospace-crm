@@ -296,7 +296,9 @@ export function crearRepo(db: SupabaseClient): Repo {
         .eq("conversation_id", conversationId)
         .eq("direction", "outbound")
         .gt("created_at", desdeVp)
-        .eq("metadata->>source", "publicaciones");
+        // Las vistas previas se graban con `source: "publicaciones_preview"` (efectos.ts); con
+        // "publicaciones" (el envío al grupo de destino) esta protección nunca se activaba.
+        .eq("metadata->>source", "publicaciones_preview");
       revisar(errPost, "respuestas_vistas_posteriores");
       if ((posteriores ?? 0) > 0) return citadas.map((m) => m.body);
       const { data: sueltas, error: errSueltas } = await db
@@ -306,6 +308,9 @@ export function crearRepo(db: SupabaseClient): Repo {
         // Entrante, O escrito a mano en el teléfono conectado (queda como saliente `external_device`):
         // quien aprueba puede estar usando el mismo número. Se excluye lo que manda el propio sistema.
         .or("sent_via.is.null,sent_via.neq.automation")
+        // Solo lo que NO cita nada: lo citado ya entró arriba si cita a esta vista previa, y si
+        // cita a otra (un "NO" a la anterior) no es respuesta a esta.
+        .is("reply_to_message_id", null)
         .gt("created_at", desdeVp)
         .order("created_at");
       revisar(errSueltas, "respuestas_sueltas");

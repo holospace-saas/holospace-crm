@@ -366,3 +366,38 @@ describe("o que NÃO está implementado estoura", () => {
     expect(() => db.from("crm_pipelines").select("id").neq("id", "x")).toThrow(/não está implementado/);
   });
 });
+
+describe("o adaptador entende o caminho JSON e o `or` com neq (Publicações, 10/12/2026)", () => {
+  it("`.eq(\"coluna->>chave\")` filtra pelo valor dentro do jsonb", async () => {
+    await pool.query(`update organizations set settings = coalesce(settings,'{}'::jsonb) || '{"marca_teste":"sim"}' where id = $1`, [ORG]);
+    const sim = await db.from("organizations").select("id").eq("id", ORG).eq("settings->>marca_teste", "sim");
+    const nao = await db.from("organizations").select("id").eq("id", ORG).eq("settings->>marca_teste", "nao");
+    expect(sim.error).toBeNull();
+    expect(sim.data).toHaveLength(1);
+    expect(nao.data).toHaveLength(0);
+  });
+
+  it("`.or(\"col.is.null,col.neq.x\")` tira só o x — um or que não filtrasse devolveria zulu também", async () => {
+    const { data, error } = await db
+      .from("crm_pipelines")
+      .select("slug")
+      .eq("organization_id", ORG)
+      .or("slug.is.null,slug.neq.zulu")
+      .order("slug");
+    expect(error).toBeNull();
+    const slugs = (data as Array<{ slug: string }>).map((r) => r.slug);
+    expect(slugs).toContain("alfa");
+    expect(slugs).not.toContain("zulu");
+  });
+
+  it("forma de coluna que não entende estoura em vez de virar nome inventado", async () => {
+    const r = await db.from("organizations").select("id").eq("settings->a->>b", "x");
+    expect(r.error?.message).toMatch(/não está implementado/);
+  });
+
+  it("timestamp volta como TEXTO, como no PostgREST — `Date` estouraria `localeCompare`", async () => {
+    const { data, error } = await db.from("organizations").select("created_at").eq("id", ORG).single();
+    expect(error).toBeNull();
+    expect(typeof (data as { created_at: unknown }).created_at).toBe("string");
+  });
+});
