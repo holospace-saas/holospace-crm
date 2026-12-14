@@ -179,6 +179,7 @@ export function motivoEnPalabras(t: Traductor, motivo: string | null): string {
     case "contenido_invalido": return t("o conteúdo do site não servia");
     case "campana_modificada_despues": return t("a campanha foi alterada depois desse horário");
     case "grupos_en_pausa": return t("os grupos estavam pausados");
+    case "envio_manual_fallo": return t("o WhatsApp falhou de novo ao enviar à mão");
     case "tres_intentos": return t("o WhatsApp falhou nas 3 tentativas");
     case "sin_confirmar": return t("o WhatsApp não respondeu: pode ter saído, olhe o grupo");
     case "vista_previa_no_enviada": return t("não foi possível enviar a pré-visualização");

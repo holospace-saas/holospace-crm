@@ -13,7 +13,7 @@ import {
 } from "./ejecucion";
 import { interpretarRespuesta } from "./aprobacion";
 import { FuenteError } from "./fuente";
-import { clasificarMensaje, type Intento, type ResultadoDeIntento } from "./intentos";
+import { clasificarMensaje, motivoManual, type Intento, type ResultadoDeIntento } from "./intentos";
 
 const TZ = "America/Argentina/Buenos_Aires";
 const ORG = "org-1";
@@ -136,6 +136,7 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
     avisarFallas: async (_d, _s, lotes, texto) => {
       fallas.push({ lotes, texto });
     },
+    resumir: async () => true,
   };
 
   return {
@@ -655,5 +656,58 @@ describe("tres intentos, sin repetidos y siempre con un final (doc de producto 1
     expect(m({ error_message: "waha_timeout: el WAHA no respondió" })).toBe("incierto");
     expect(m({ error_message: "fetch failed" })).toBe("incierto");
     expect(m({ status: "sent", external_id: "3EB0" })).toBe("salio");
+  });
+});
+
+describe("«Enviar ahora» (doc de producto 13)", () => {
+  const pedir = (w: ReturnType<typeof mundo>, hhmm: string) => Object.assign(w.corridas[0]!, { state: "approved", motivo: motivoManual(T(hhmm)) });
+
+  it("después de tres fallas sale con un intento más, horas más tarde", async () => {
+    const w = mundo(destino({ slots: [slot({ approval_mode: "auto" })] }));
+    w.falla("fallo", "fallo", "fallo");
+    await w.pasada("12:30");
+    for (let m = 0; m <= 12; m++) await w.pasada(`13:${String(m).padStart(2, "0")}`);
+    expect(w.corridas[0]?.state).toBe("failed");
+    pedir(w, "16:00");
+    await w.pasada("16:00");
+    expect(w.enviados).toHaveLength(1);
+    expect(w.corridas[0]?.state).toBe("sent");
+  });
+
+  it("si vuelve a fallar se corta en ese único intento", async () => {
+    const w = mundo(destino());
+    await w.pasada("12:30");
+    await w.pasada("13:31");
+    expect(w.corridas[0]?.state).toBe("expired");
+    w.falla("fallo");
+    pedir(w, "16:00");
+    for (let m = 0; m <= 15; m++) await w.pasada(`16:${String(m).padStart(2, "0")}`);
+    expect(w.intentos).toHaveLength(1);
+    expect(w.motivo("run-1")).toBe("envio_manual_fallo");
+  });
+
+  it("espera su turno y después no sale pasados 30 minutos", async () => {
+    const w = mundo(destino());
+    await w.pasada("12:30");
+    await w.pasada("13:31");
+    pedir(w, "16:06");
+    await w.pasada("16:03");
+    expect(w.intentos).toHaveLength(0);
+    w.ritmo(false);
+    await w.pasada("16:06");
+    await w.pasada("16:37");
+    expect(w.corridas[0]?.state).toBe("expired");
+  });
+
+  it("sin respuesta sobre el final del margen: queda sin confirmar, nunca como fallada", async () => {
+    const w = mundo(destino());
+    await w.pasada("12:30");
+    w.respuestas.push("ok");
+    w.falla("incierto");
+    await w.pasada("13:29");
+    await w.pasada("13:31");
+    await w.pasada("13:33");
+    expect(w.motivo("run-1")).toBe("sin_confirmar");
+    expect(w.intentos).toHaveLength(1);
   });
 });

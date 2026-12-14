@@ -19,6 +19,7 @@ type FilaDeCorrida = {
   state: EstadoDeCorrida;
   content: unknown;
   preview_message_id: string | null;
+  state_reason: string | null;
 };
 
 const aCorrida = (f: FilaDeCorrida): CorridaFila => ({
@@ -31,9 +32,10 @@ const aCorrida = (f: FilaDeCorrida): CorridaFila => ({
   state: f.state,
   content: f.content,
   previewMessageId: f.preview_message_id,
+  motivo: f.state_reason,
 });
 
-const COLUMNAS_CORRIDA = "id, organization_id, destination_id, campaign_slot_id, local_date, scheduled_for, state, content, preview_message_id";
+const COLUMNAS_CORRIDA = "id, organization_id, destination_id, campaign_slot_id, local_date, scheduled_for, state, content, preview_message_id, state_reason";
 
 function revisar(error: { message: string } | null, donde: string): void {
   if (error) throw new Error(`publicaciones:${donde}:${error.message}`);

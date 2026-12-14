@@ -6,13 +6,17 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { fechaLocalComoTexto, fechaLocalDe } from "./calendario";
+import { lerConteudo } from "./contenido";
 import { clasificarMensaje, type FilaDeMensaje, type ResultadoDeIntento } from "./intentos";
-import { planDeHoy } from "./servicio";
+import { esReenviable, planDeHoy } from "./servicio";
 
 const ZONA = "America/Argentina/Buenos_Aires";
 
 export type EstadoDeResultado = "salio" | "no_salio" | "sin_confirmar" | "reintentando" | "pendiente" | "en_pausa";
 export interface GrupoDelResultado {
+  corridaId: string;
+  /** Se puede mandar ahora: es de hoy, no salió y hay algo preparado para mandar. */
+  reenviable: boolean;
   grupo: string;
   estado: EstadoDeResultado;
   motivo: string | null;
@@ -66,12 +70,12 @@ export async function resultadosDelDia(db: SupabaseClient, organizationId: strin
     return (r.data ?? []) as T[];
   };
   const [rc, rd, rca, rs] = await Promise.all([
-    db.from("publication_runs").select("id, destination_id, campaign_slot_id, scheduled_for, state, state_reason, approved_at, sent_at, preview_message_id").eq("organization_id", organizationId).eq("local_date", fecha).order("scheduled_for"),
+    db.from("publication_runs").select("id, destination_id, campaign_slot_id, scheduled_for, state, state_reason, approved_at, sent_at, preview_message_id, content").eq("organization_id", organizationId).eq("local_date", fecha).order("scheduled_for"),
     db.from("publication_destinations").select("id, name").eq("organization_id", organizationId),
     db.from("publication_campaigns").select("id, name, source_id").eq("organization_id", organizationId),
     db.from("publication_campaign_slots").select("id, campaign_id").eq("organization_id", organizationId),
   ]);
-  const corridas = leer<{ id: string; destination_id: string; campaign_slot_id: string | null; scheduled_for: string; state: string; state_reason: string | null; approved_at: string | null; sent_at: string | null; preview_message_id: string | null }>(rc);
+  const corridas = leer<{ id: string; destination_id: string; campaign_slot_id: string | null; scheduled_for: string; state: string; state_reason: string | null; approved_at: string | null; sent_at: string | null; preview_message_id: string | null; content: unknown }>(rc);
   const grupos = new Map(leer<{ id: string; name: string }>(rd).map((d) => [d.id, d.name]));
   const campanas = new Map(leer<{ id: string; name: string; source_id: string | null }>(rca).map((c) => [c.id, c]));
   const slots = new Map(leer<{ id: string; campaign_id: string }>(rs).map((s) => [s.id, s]));
@@ -86,6 +90,7 @@ export async function resultadosDelDia(db: SupabaseClient, organizationId: strin
   // La campaña pudo borrarse o unirse a otra: el nombre que tenía está en la vista previa que se aprobó.
   const nombreEnLaPrevia = new Map(leer<{ id: string; body: string | null }>(rp).map((m) => [m.id, /^PUBLICACIÓN PARA APROBAR: "([^"\n]+)"/.exec(m.body ?? "")?.[1] ?? null]));
 
+  const esHoy = fecha === fechaLocalComoTexto(fechaLocalDe(now, ZONA));
   const lotes = new Map<string, typeof corridas>();
   for (const c of corridas) {
     const k = c.campaign_slot_id ?? c.preview_message_id ?? c.id;
@@ -94,6 +99,8 @@ export async function resultadosDelDia(db: SupabaseClient, organizationId: strin
   const envios: EnvioDelResultado[] = [...lotes].map(([clave, cs]) => {
     const campana = campanas.get(slots.get(cs[0]!.campaign_slot_id ?? "")?.campaign_id ?? "");
     const filas: GrupoDelResultado[] = cs.map((c) => ({
+      corridaId: c.id,
+      reenviable: esHoy && esReenviable(c.state, c.state_reason) && lerConteudo(c.content) !== null,
       grupo: grupos.get(c.destination_id) ?? "-",
       estado: estadoDeCorrida(c.state, c.state_reason),
       motivo: c.state_reason,
@@ -114,7 +121,7 @@ export async function resultadosDelDia(db: SupabaseClient, organizationId: strin
     };
   });
 
-  if (fecha === fechaLocalComoTexto(fechaLocalDe(now, ZONA))) {
+  if (esHoy) {
     const [plan, ra] = await Promise.all([
       planDeHoy(db, organizationId, now),
       db.from("api_audit_log").select("resource_id, created_at").eq("organization_id", organizationId).eq("action", "publicaciones.campana_guardada").gte("created_at", `${fecha}T03:00:00Z`),

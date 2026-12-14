@@ -18,7 +18,7 @@ import { interpretarRespuesta } from "./aprobacion";
 import { corridasDoDia, fechaLocalDe, fechaLocalComoTexto, inicioDoPreparo, instanteDoSlot, minutosDoDia, minutosLocales, type SlotDaGrade } from "./calendario";
 import { armarTexto, conteudoDePublicacaoSchema, type ConteudoDePublicacao } from "./contenido";
 import { FuenteError, type ResolucionDeCelda } from "./fuente";
-import { INTENTOS_MAX, siguienteIntento, type Intento, type ResultadoDeIntento } from "./intentos";
+import { horaManual, INTENTOS_MAX, siguienteIntento, type Intento, type ResultadoDeIntento } from "./intentos";
 import { decidirEnvio, marcaEnPausa, quedoEnLaPausa, type PausaDeMarca } from "./reglas";
 
 // Una sola fuente para el motor y la pantalla (Hoy muestra cuándo llega la vista previa y cuándo vence).
@@ -93,6 +93,7 @@ export interface CorridaFila {
   state: EstadoDeCorrida;
   content: unknown;
   previewMessageId: string | null;
+  motivo?: string | null;
 }
 
 export interface CorridaConFinal {
@@ -151,6 +152,8 @@ export interface Efectos {
   recordar(destino: DestinoActivo, slot: SlotDeDestino, corrida: CorridaFila, texto: string): Promise<void>;
   /** Un solo mensaje con todo lo que no salió. Con el número desconectado no manda nada: se vuelve a ver en la pasada siguiente. */
   avisarFallas(destino: DestinoActivo, slot: SlotDeDestino, lotes: readonly string[], texto: string, numero: number): Promise<void>;
+  /** El resumen del día, a quien aprueba. Con el número desconectado no manda nada ni gasta un intento. */
+  resumir(destino: DestinoActivo, slot: SlotDeDestino, dia: { fecha: string; chat: string }, texto: string, numero: number): Promise<boolean>;
 }
 
 export interface Resultado {
@@ -358,13 +361,22 @@ async function leerRespuesta(repo: Repo, fx: Efectos, destinos: readonly Destino
 }
 
 async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<void> {
-  const sig = siguienteIntento(await repo.intentos(d, c, "envio", c.id), now);
+  const previos = await repo.intentos(d, c, "envio", c.id);
+  const manual = horaManual(c.motivo) !== null;
+  let sig = siguienteIntento(previos, now);
+  // «Enviar ahora» agrega un intento a los que ya fallaron, sin esperar ni volver a contar tres.
+  if (manual && ((sig.tipo === "cortar" && sig.motivo === "tres_intentos") || (sig.tipo === "esperar" && !sig.comprobando))) sig = { tipo: "enviar", numero: previos.length + 1 };
   if (sig.tipo === "salio") {
     if (await repo.cambiarEstado(c.id, ["approved"], { state: "sent", state_reason: null, sent_message_id: sig.intento.messageId, sent_at: sig.intento.cuando })) r.enviadas++;
     return;
   }
   if (sig.tipo === "cortar") {
     if (await repo.cambiarEstado(c.id, ["approved"], { state: "failed", state_reason: sig.motivo })) r.falladasAlEnviar++;
+    return;
+  }
+  if (sig.tipo === "esperar" && sig.comprobando) {
+    // Pudo haber salido: se espera la respuesta aunque se pase el margen, para no darlo por fallado.
+    r.esperando++;
     return;
   }
   const hoy = fechaLocalDe(now, d.timezone);
@@ -382,9 +394,9 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
   });
   if (!decision.enviar) {
     if (sig.tipo === "esperar" && decision.motivo === "corrida_vencida") {
-      // Se acabó el margen comprobando o esperando el próximo intento: sigue hasta tener un final claro.
+      // Se acabó el margen esperando el próximo intento.
       if (await repo.cambiarEstado(c.id, ["approved"], { state: "failed", state_reason: "envio_rechazado" })) r.falladasAlEnviar++;
-    } else if (decision.terminal && sig.tipo === "enviar" && sig.numero > 1) {
+    } else if (decision.motivo === "corrida_vencida" && !manual && sig.tipo === "enviar" && sig.numero > 1) {
       if (await repo.cambiarEstado(c.id, ["approved"], { state: "failed", state_reason: "envio_rechazado" })) r.falladasAlEnviar++;
     } else if (decision.terminal) {
       const estado: EstadoDeCorrida = decision.motivo === "corrida_vencida" ? "expired" : "skipped";
@@ -417,8 +429,8 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
       return;
     }
     logger.warn("publicaciones.intento_sin_exito", { corrida_id: c.id, intento: sig.numero, resultado: res.resultado });
-    if (res.resultado === "fallo" && sig.numero >= INTENTOS_MAX) {
-      await repo.cambiarEstado(c.id, ["sending"], { state: "failed", state_reason: "tres_intentos", sent_message_id: res.messageId });
+    if (res.resultado === "fallo" && (manual || sig.numero >= INTENTOS_MAX)) {
+      await repo.cambiarEstado(c.id, ["sending"], { state: "failed", state_reason: manual ? "envio_manual_fallo" : "tres_intentos", sent_message_id: res.messageId });
       r.falladasAlEnviar++;
       return;
     }
@@ -436,6 +448,7 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
 const ABIERTOS: readonly EstadoDeCorrida[] = ["preparing", "awaiting_approval", "approved", "sending"];
 const MOTIVO_CORTO: Record<string, string> = {
   sin_aprobacion_a_tiempo: "nadie aprobó a tiempo",
+  envio_manual_fallo: "WhatsApp volvió a fallar al enviarla a mano",
   tres_intentos: "WhatsApp falló en los 3 intentos",
   envio_rechazado: "WhatsApp falló y se pasó la hora",
   sin_confirmar: "WhatsApp no contestó: mirá el grupo, puede haber salido",
@@ -517,7 +530,9 @@ export async function rodarPublicaciones(repo: Repo, fx: Efectos, now: Date): Pr
     // Un reinicio en medio de un envío: vuelve a «aprobada» y los intentos dicen si salió o no.
     for (const c of await repo.corridasTrabadas(orgId, new Date(now.getTime() - TRABADA_MIN * 60_000))) await repo.cambiarEstado(c.id, ["sending"], { state: "approved", state_reason: "comprobando" });
     const abiertas = (await repo.corridasAbiertas(orgId)).sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime());
-    for (const c of abiertas) {
+    for (const fila of abiertas) {
+      // Un pedido de «Enviar ahora» se rige por su hora, no por la programada.
+      const c = { ...fila, scheduledFor: horaManual(fila.motivo) ?? fila.scheduledFor };
       const d = porId.get(c.destinationId);
       if (!d) continue;
       if (await frenadaPorLaMarca(repo, d, c, now, r)) continue;

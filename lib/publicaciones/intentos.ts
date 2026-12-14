@@ -42,7 +42,8 @@ export function clasificarMensaje(m: FilaDeMensaje): ResultadoDeIntento {
 
 export type Siguiente =
   | { tipo: "enviar"; numero: number }
-  | { tipo: "esperar" }
+  /** `comprobando`: WhatsApp no contestó y se espera su copia; si no, se espera la hora del próximo intento. */
+  | { tipo: "esperar"; comprobando: boolean }
   | { tipo: "salio"; intento: Intento }
   | { tipo: "cortar"; motivo: "tres_intentos" | "sin_confirmar" };
 
@@ -52,11 +53,23 @@ export function siguienteIntento(previos: readonly Intento[], now: Date): Siguie
   if (salio) return { tipo: "salio", intento: salio };
   if (previos.length === 0) return { tipo: "enviar", numero: 1 };
   const incierto = previos.find((i) => i.resultado === "incierto");
-  if (incierto) return now.getTime() - incierto.cuando.getTime() >= ESPERA_DE_LA_COPIA_MIN * 60_000 - HOLGURA_MS ? { tipo: "cortar", motivo: "sin_confirmar" } : { tipo: "esperar" };
+  if (incierto) return now.getTime() - incierto.cuando.getTime() >= ESPERA_DE_LA_COPIA_MIN * 60_000 - HOLGURA_MS ? { tipo: "cortar", motivo: "sin_confirmar" } : { tipo: "esperar", comprobando: true };
   if (previos.length >= INTENTOS_MAX) return { tipo: "cortar", motivo: "tres_intentos" };
   const desde = previos[0]!.cuando.getTime() + MINUTOS_POR_INTENTO[previos.length]! * 60_000 - HOLGURA_MS;
-  return now.getTime() >= desde ? { tipo: "enviar", numero: previos.length + 1 } : { tipo: "esperar" };
+  return now.getTime() >= desde ? { tipo: "enviar", numero: previos.length + 1 } : { tipo: "esperar", comprobando: false };
 }
 
 /** La clave del mensaje de cada intento: el primero conserva la de siempre. */
 export const claveDeIntento = (base: string, numero: number) => (numero === 1 ? base : `${base}:${numero}`);
+
+/**
+ * «Enviar ahora»: una persona pide mandar lo que no salió. La corrida vuelve a «aprobada» con la
+ * hora nueva en el motivo (la programada no se pisa: Resultados la sigue mostrando) y sale con UN
+ * intento. Devuelve la hora nueva, o `null` si la corrida no es un pedido manual.
+ */
+export const motivoManual = (cuando: Date) => `manual:${cuando.toISOString()}`;
+export function horaManual(motivo: string | null | undefined): Date | null {
+  if (!motivo?.startsWith("manual:")) return null;
+  const d = new Date(motivo.slice("manual:".length));
+  return Number.isNaN(d.getTime()) ? null : d;
+}

@@ -1839,6 +1839,8 @@ export const AUDIT_ACTIONS = [
   "publicaciones.fuente_pausa",
   // La regla de los lunes frenó una marca y el aviso salió al grupo de aprobación (cron, una vez por marca y lunes).
   "publicaciones.marca_frenada_por_la_regla",
+  // «Enviar ahora»: alguien mandó a mano algo que hoy no había salido (qué corrida y por qué no salió antes).
+  "publicaciones.envio_manual",
   "publicaciones.destino_creado",
   "publicaciones.destino_updated",
   "publicaciones.destino_quitado",

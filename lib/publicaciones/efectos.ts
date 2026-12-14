@@ -235,6 +235,15 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       logger.info("publicaciones.aviso_de_fallas", { lotes: lotes.length, resultado: fin });
     },
 
+    async resumir(d, slot, dia, texto, numero) {
+      if (!(await conectado(d))) return false;
+      const clave = claveDeIntento(`publicaciones:resumen:${dia.chat}:${dia.fecha}`, numero);
+      const a = await haciaAprobacion(d, slot, clave);
+      if (!a) return false;
+      const m = await sendMessageHandler(db, a.ctx, { conversation_id: a.conversationId, type: "text", body: texto, metadata: { source: "publicaciones_resumen", fecha: dia.fecha, chat: dia.chat, idempotency_key: clave } });
+      return (await cerrar(d.organizationId, m.id)) === "salio";
+    },
+
     async enviarAlGrupo(d, c, contenido, numero) {
       if (!d.group.conversationId) throw new Error("grupo_sin_conversacion");
       const clave = claveDeIntento(`publicaciones:envio:${c.id}`, numero);

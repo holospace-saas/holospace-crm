@@ -14,10 +14,12 @@ import { criarIngestDeGrupoDb } from "@/lib/grupos/ingest";
 import { nomesDosAtendentesCom } from "@/lib/users/nome-do-atendente";
 
 import { avisoYaEnviado, enviarAvisoDeMarca, type ResultadoDelAviso } from "./avisos-de-marca";
-import { diaSemanaIso, fechaLocalComoTexto, fechaLocalDe, inicioDeLaSemana } from "./calendario";
-import { armarTexto } from "./contenido";
+import { diaSemanaIso, fechaLocalComoTexto, fechaLocalDe, inicioDeLaSemana, minutosDoDia, minutosLocales } from "./calendario";
+import { armarTexto, lerConteudo } from "./contenido";
 import { FuenteError, leerFuente, resolverCelda } from "./fuente";
 import { planDelDia, restantesDeLaMarca, textoDelAvisoDeMarca, type CampanaDelPlan, type CambioDeMarca, type EnvioDelDia } from "./plan";
+import { VENTANA_HORARIA } from "./ejecucion";
+import { motivoManual } from "./intentos";
 import { marcaEnPausa } from "./reglas";
 import type { CampanaEntrada, DestinoCambio, DestinoNuevo, FuenteNueva, FuentePausa } from "./schemas";
 
@@ -630,6 +632,75 @@ export async function resolverCorrida(db: SupabaseClient, ctx: Contexto, corrida
 }
 
 
+/** Se puede mandar a mano lo que seguro no salió. «Sin confirmar» no: pudo haber salido. Lo rechazado o en pausa, tampoco. */
+export function esReenviable(state: string, motivo: string | null): boolean {
+  return ["failed", "expired", "skipped"].includes(state) && motivo !== "sin_confirmar" && motivo !== "marca_en_pausa";
+}
+
+export interface EnvioPedido {
+  corridaId: string;
+  grupo: string;
+  /** A qué hora sale (ISO), o `null` si no se puede. */
+  sale: string | null;
+  motivo: "ya_no_corresponde" | "grupo_en_pausa" | "marca_en_pausa" | "fuera_de_hora" | null;
+}
+
+/**
+ * «Enviar ahora»: lo que no salió hoy vuelve al motor, aprobado por quien toca el botón, con un solo
+ * intento por grupo y separado como la campaña. Cada grupo se valida aparte: el que no puede dice por
+ * qué y no frena a los demás. Compare-and-set: dos toques seguidos no lo mandan dos veces.
+ */
+export async function enviarAhora(db: SupabaseClient, ctx: Contexto, corridaIds: readonly string[], now = new Date()): Promise<EnvioPedido[]> {
+  const hoy = fechaLocalComoTexto(fechaLocalDe(now, FUSO_PADRAO));
+  const [rc, rd, rs, rca, fuentes] = await Promise.all([
+    db.from("publication_runs").select("id, destination_id, campaign_slot_id, local_date, scheduled_for, state, state_reason, content, approved_at").eq("organization_id", ctx.organizationId).in("id", [...corridaIds]).order("scheduled_for"),
+    db.from("publication_destinations").select("id, name, paused, send_until").eq("organization_id", ctx.organizationId),
+    db.from("publication_campaign_slots").select("id, campaign_id").eq("organization_id", ctx.organizationId),
+    db.from("publication_campaigns").select("id, source_id, stagger_minutes").eq("organization_id", ctx.organizationId),
+    listarFuentes(db, ctx.organizationId, now),
+  ]);
+  for (const r of [rc, rd, rs, rca]) if (r.error) falhou(r.error);
+  const corridas = (rc.data ?? []) as Array<{ id: string; destination_id: string; campaign_slot_id: string | null; local_date: string; state: string; state_reason: string | null; content: unknown; approved_at: string | null }>;
+  if (corridas.length === 0) throw new PublicacionError("corrida_nao_encontrada");
+  const destinos = new Map(((rd.data ?? []) as Array<{ id: string; name: string; paused: boolean; send_until: string | null }>).map((d) => [d.id, d]));
+  const campanaDeSlot = new Map(((rs.data ?? []) as Array<{ id: string; campaign_id: string }>).map((s) => [s.id, s.campaign_id]));
+  const campanas = new Map(((rca.data ?? []) as Array<{ id: string; source_id: string | null; stagger_minutes: number }>).map((c) => [c.id, c]));
+  const out: EnvioPedido[] = [];
+  let turno = 0;
+  for (const c of corridas) {
+    const d = destinos.get(c.destination_id);
+    const campana = campanas.get(campanaDeSlot.get(c.campaign_slot_id ?? "") ?? "");
+    const sale = new Date(now.getTime() + turno * (campana?.stagger_minutes || 3) * 60_000);
+    const minutos = minutosLocales(sale, FUSO_PADRAO);
+    const motivo: EnvioPedido["motivo"] =
+      !d || c.local_date !== hoy || !esReenviable(c.state, c.state_reason) || !lerConteudo(c.content) ? "ya_no_corresponde"
+      : d.paused ? "grupo_en_pausa"
+      : fuentes.find((f) => f.id === campana?.source_id)?.en_pausa ? "marca_en_pausa"
+      : minutos < VENTANA_HORARIA.desde * 60 || minutos >= VENTANA_HORARIA.ate * 60 || (d.send_until && minutos >= (minutosDoDia(String(d.send_until).slice(0, 5)) ?? 24 * 60)) ? "fuera_de_hora"
+      : null;
+    if (motivo) {
+      out.push({ corridaId: c.id, grupo: d?.name ?? "-", sale: null, motivo });
+      continue;
+    }
+    const { data, error } = await db
+      .from("publication_runs")
+      .update({ state: "approved", state_reason: motivoManual(sale), approved_at: c.approved_at ?? now.toISOString() })
+      .eq("organization_id", ctx.organizationId)
+      .eq("id", c.id)
+      .eq("state", c.state)
+      .select("id");
+    if (error) falhou(error);
+    if ((data ?? []).length === 0) {
+      out.push({ corridaId: c.id, grupo: d!.name, sale: null, motivo: "ya_no_corresponde" });
+      continue;
+    }
+    turno++;
+    out.push({ corridaId: c.id, grupo: d!.name, sale: sale.toISOString(), motivo: null });
+    await audit({ action: "publicaciones.envio_manual", organizationId: ctx.organizationId, actorUserId: ctx.actorUserId, resourceType: "publication_run", resourceId: c.id, requestId: ctx.requestId, metadata: { motivo_anterior: c.state_reason } });
+  }
+  return out;
+}
+
 /** Todos los grupos encendidos en Conexiones › Grupos: candidatos a recibir las vistas previas de aprobación. */
 export async function listarGruposDeAprobacion(db: SupabaseClient, organizationId: string) {
   const { data, error } = await db.from("channel_session_groups").select("id, subject, group_chat_id, channel_session_id").eq("organization_id", organizationId).eq("enabled", true).order("subject");
@@ -779,6 +850,7 @@ export const MOTIVOS_EN_PALABRAS: Record<string, string> = {
   fora_do_horario_do_grupo: "pasó la hora límite del grupo",
   corrida_vencida: "se hizo tarde para enviarla",
   contenido_invalido: "el contenido del sitio no servía",
+  envio_manual_fallo: "WhatsApp volvió a fallar al enviarla a mano",
   tres_intentos: "WhatsApp falló en los 3 intentos",
   sin_confirmar: "WhatsApp no contestó: puede haber salido, hay que mirar el grupo",
   vista_previa_no_enviada: "no se pudo mandar la vista previa",
@@ -926,6 +998,12 @@ export async function listarHistorial(db: SupabaseClient, organizationId: string
         const c = r ? camp.get(slotACampana.get(r.campaign_slot_id ?? "") ?? "") : undefined;
         const titulo = c ? `${c.name} (${hhmmLocal(r!.scheduled_for)})` : "Publicación";
         ev(m.decision === "aprobar" ? "aprobada" : "rechazada", `${titulo}: ${m.decision === "aprobar" ? "aprobada" : "rechazada"} en la pantalla${r ? ` para ${grupo.get(r.destination_id) ?? "un grupo"}` : ""}`, c?.source_id ?? null);
+        break;
+      }
+      case "publicaciones.envio_manual": {
+        const r = filasCor.find((x) => x.id === id);
+        const c = r ? camp.get(slotACampana.get(r.campaign_slot_id ?? "") ?? "") : undefined;
+        ev("aprobada", `${c ? `${c.name} (${hhmmLocal(r!.scheduled_for)})` : "Publicación"}: «Enviar ahora»${r ? ` a ${grupo.get(r.destination_id) ?? "un grupo"}` : ""}`, c?.source_id ?? null);
         break;
       }
       case "publicaciones.fuente_creada":
