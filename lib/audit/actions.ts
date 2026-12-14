@@ -1837,6 +1837,8 @@ export const AUDIT_ACTIONS = [
   "publicaciones.fuente_creada",
   // Pausar o retomar una marca, o su pausa de cada lunes (migration 9686). Metadata: acción y estado.
   "publicaciones.fuente_pausa",
+  // La regla de los lunes frenó una marca y el aviso salió al grupo de aprobación (cron, una vez por marca y lunes).
+  "publicaciones.marca_frenada_por_la_regla",
   "publicaciones.destino_creado",
   "publicaciones.destino_updated",
   "publicaciones.destino_quitado",

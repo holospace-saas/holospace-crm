@@ -49,7 +49,16 @@ const NAV_ALLOWLIST: Record<string, string> = {
   "/app/settings/atualizacao":
     "porta é o rodapé de versão (VersionFooter), que aparece justamente quando há versão nova — melhor que um card fixo. Além disso é só do dono do servidor (is_platform_admin), papel que o registro não modela",
   "/app/proposals/novo":
-    "sub-fluxo de criação de proposta, alcançado pelo botão 'Nova proposta' em /app/proposals",
+    "sub-fluxo de criação de proposta, alcançado pelo botão 'Nova proposta' em /app/proposals",  "/app/publicaciones/marcas":
+    "seção do módulo Publicações (doc de produto 12 do Holospace): a porta é /app/publicaciones, que está no NAV_CATALOG com a capacidade do módulo, e a barra de seções do layout leva a ela. Uma porta por seção no menu lateral repetiria o módulo seis vezes",
+  "/app/publicaciones/campanas":
+    "seção do módulo Publicações (doc de produto 12 do Holospace): a porta é /app/publicaciones, que está no NAV_CATALOG com a capacidade do módulo, e a barra de seções do layout leva a ela. Uma porta por seção no menu lateral repetiria o módulo seis vezes",
+  "/app/publicaciones/grupos":
+    "seção do módulo Publicações (doc de produto 12 do Holospace): a porta é /app/publicaciones, que está no NAV_CATALOG com a capacidade do módulo, e a barra de seções do layout leva a ela. Uma porta por seção no menu lateral repetiria o módulo seis vezes",
+  "/app/publicaciones/historial":
+    "seção do módulo Publicações (doc de produto 12 do Holospace): a porta é /app/publicaciones, que está no NAV_CATALOG com a capacidade do módulo, e a barra de seções do layout leva a ela. Uma porta por seção no menu lateral repetiria o módulo seis vezes",
+  "/app/publicaciones/configuracion":
+    "seção do módulo Publicações (doc de produto 12 do Holospace): a porta é /app/publicaciones, que está no NAV_CATALOG com a capacidade do módulo, e a barra de seções do layout leva a ela. Uma porta por seção no menu lateral repetiria o módulo seis vezes",
 };
 
 /**
