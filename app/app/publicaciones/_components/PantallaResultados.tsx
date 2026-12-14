@@ -4,14 +4,16 @@
  * RESULTADOS: ¿salieron todos o faltó alguno? Arriba la respuesta en una frase; abajo cada envío,
  * y al abrirlo, cada grupo con sus intentos, la hora y el motivo.
  */
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useT } from "@/hooks/i18n/useT";
-import type { EstadoDeResultado, Resultados } from "@/lib/publicaciones/resultados";
+import type { EnvioDelResultado, EstadoDeResultado, Resultados } from "@/lib/publicaciones/resultados";
+import type { EnvioPedido } from "@/lib/publicaciones/servicio";
 
-import { api, Encabezado, Etiqueta, FUSO, horaLocal, motivoEnPalabras, selector, type Tono, type Traductor } from "./comun";
+import { api, Confirmar, Encabezado, Etiqueta, FUSO, horaLocal, motivoEnPalabras, selector, type Tono, type Traductor } from "./comun";
 
 const hoyLocal = () => new Intl.DateTimeFormat("en-CA", { timeZone: FUSO }).format(new Date());
 
@@ -46,17 +48,40 @@ export function PantallaResultados() {
   const [soloFallas, setSoloFallas] = useState(false);
   const [abierto, setAbierto] = useState<string | null>(null);
   const [erro, setErro] = useState(false);
+  const [enviar, setEnviar] = useState<EnvioDelResultado | null>(null);
+
+  const cargar = useCallback(
+    (vigente: () => boolean = () => true) =>
+      api<Resultados>(`/api/v1/publicaciones/resultados?dia=${dia}`)
+        .then((d) => { if (vigente()) { setDatos(d); setErro(false); } })
+        .catch(() => { if (vigente()) setErro(true); }),
+    [dia],
+  );
 
   useEffect(() => {
     let vigente = true;
-    const cargar = () =>
-      api<Resultados>(`/api/v1/publicaciones/resultados?dia=${dia}`)
-        .then((d) => { if (vigente) { setDatos(d); setErro(false); } })
-        .catch(() => { if (vigente) setErro(true); });
-    void cargar();
-    const reloj = setInterval(cargar, 60_000);
+    void cargar(() => vigente);
+    const reloj = setInterval(() => void cargar(() => vigente), 30_000);
     return () => { vigente = false; clearInterval(reloj); };
-  }, [dia]);
+  }, [cargar]);
+
+  const aEnviar = (e: EnvioDelResultado) => e.grupos.filter((g) => g.reenviable);
+
+  async function enviarAhora(e: EnvioDelResultado) {
+    try {
+      const res = await api<EnvioPedido[]>("/api/v1/publicaciones/corridas/enviar-ahora", { method: "POST", body: JSON.stringify({ corridas: aEnviar(e).map((g) => g.corridaId) }) });
+      const salen = res.filter((x) => x.sale);
+      const no = res.filter((x) => !x.sale);
+      const porque = (m: EnvioPedido["motivo"]) =>
+        m === "grupo_en_pausa" ? t("o grupo está pausado") : m === "marca_en_pausa" ? t("a marca está parada") : m === "fuera_de_hora" ? t("fora do horário permitido do grupo") : t("já não corresponde enviá-la");
+      if (salen.length > 0) toast.success(`${t("Sai agora para")}: ${salen.map((x) => `${x.grupo} (${horaLocal(x.sale!)})`).join(", ")}`);
+      if (no.length > 0) toast.error(`${t("Não pode sair")}: ${no.map((x) => `${x.grupo}, ${porque(x.motivo)}`).join("; ")}`);
+    } catch {
+      toast.error(t("Não foi possível pedir o envio. Tente de novo."));
+    }
+    setEnviar(null);
+    await cargar();
+  }
 
   const r = datos ? respuesta(t, datos.totales) : null;
   const visibles = (datos?.envios ?? []).filter((e) => !soloFallas || e.estado === "no_salio" || e.estado === "sin_confirmar");
@@ -110,7 +135,8 @@ export function PantallaResultados() {
                           <td className="p-3"><Etiqueta tono={et.tono}>{et.texto}</Etiqueta></td>
                           <td className="p-3 tabular-nums">{e.grupos.filter((g) => g.estado === "salio").length} {t("de")} {e.total}</td>
                           <td className="p-3">{["no_salio", "sin_confirmar", "en_pausa"].includes(e.estado) && e.motivo ? motivoEnPalabras(t, e.motivo) : "-"}</td>
-                          <td className="p-3 text-right">
+                          <td className="whitespace-nowrap p-3 text-right">
+                            {aEnviar(e).length > 0 && <Button size="sm" onClick={() => setEnviar(e)}>{t("Enviar agora")}</Button>}
                             {e.grupos.length > 0 && <Button size="sm" variant="ghost" onClick={() => setAbierto(abierto === e.clave ? null : e.clave)}>{abierto === e.clave ? t("Ocultar detalhe") : t("Ver detalhe")}</Button>}
                           </td>
                         </tr>
@@ -143,6 +169,13 @@ export function PantallaResultados() {
           )}
           <p className="text-xs text-muted-foreground">{t("«Saiu» quer dizer que o WhatsApp aceitou a mensagem. Em grupos, o WhatsApp não avisa se cada pessoa a recebeu.")}</p>
         </>
+      )}
+      {enviar && (
+        <Confirmar abierto titulo={`${t("Enviar agora")}: ${enviar.campana ?? ""}`} accion={t("Enviar agora")} onCerrar={() => setEnviar(null)} onConfirmar={() => enviarAhora(enviar)}>
+          <p>{t("Sai agora para")}: <b>{aEnviar(enviar).map((g) => g.grupo).join(", ")}</b>{aEnviar(enviar).length > 1 ? `, ${t("um depois do outro.")}` : "."}</p>
+          <p>{t("Ao confirmar, você a aprova. Tenta uma vez só por grupo, com o mesmo conteúdo preparado hoje.")}</p>
+          <p className="text-muted-foreground">{t("Fica registrado no Histórico com o seu nome.")}</p>
+        </Confirmar>
       )}
     </div>
   );

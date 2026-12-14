@@ -15,7 +15,7 @@ describe("resultados: el total dice la verdad", () => {
 
   it("un grupo que no recibió pesa más que ocho que sí, y la pausa no cuenta como falla", () => {
     expect(peorEstado(["salio", "salio", "no_salio"])).toBe("no_salio");
-    const g = (estado: EnvioDelResultado["estado"]) => ({ grupo: "x", estado, motivo: null, cuando: null, aprobada: null, intentos: [] });
+    const g = (estado: EnvioDelResultado["estado"]) => ({ corridaId: "c", reenviable: false, grupo: "x", estado, motivo: null, cuando: null, aprobada: null, intentos: [] });
     const e = (estado: EnvioDelResultado["estado"], grupos: EnvioDelResultado["grupos"], total = grupos.length): EnvioDelResultado => ({ clave: "k", salida: "", campana: null, marcaId: null, total, estado, motivo: null, grupos });
     const t = totalesDe([e("no_salio", [...Array.from({ length: 8 }, () => g("salio")), g("no_salio")]), e("no_salio", [], 6), e("en_pausa", [], 9)]);
     expect(t).toMatchObject({ salio: 8, no_salio: 7, en_pausa: 9, esperados: 15 });
