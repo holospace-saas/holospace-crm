@@ -20,8 +20,9 @@ import { armarTexto, conteudoDePublicacaoSchema, type ConteudoDePublicacao } fro
 import { FuenteError, type ResolucionDeCelda } from "./fuente";
 import { decidirEnvio, marcaEnPausa, quedoEnLaPausa, type PausaDeMarca } from "./reglas";
 
-export const MINUTOS_DE_PREPARO = 45;
-export const TOLERANCIA_MIN = 30;
+// Una sola fuente para el motor y la pantalla (Hoy muestra cuándo llega la vista previa y cuándo vence).
+import { MINUTOS_DE_PREPARO, TOLERANCIA_MIN } from "./plan";
+export { MINUTOS_DE_PREPARO, TOLERANCIA_MIN };
 export const VENTANA_HORARIA = { desde: 7, ate: 22 } as const;
 
 export interface SlotDeDestino extends SlotDaGrade {

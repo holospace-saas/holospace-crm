@@ -10,7 +10,8 @@ import { describe, expect, it } from "vitest";
  * um caminho para a IA ou a automação escreverem ao público com o canal ainda fechado.
  */
 const RAIZ = path.resolve(__dirname, "../..");
-const PERMITIDOS = new Set(["lib/publicaciones/efectos.ts"]);
+// avisos-de-marca.ts: o aviso de frear/retomar uma marca vai só ao grupo de aprovação, escolhido por uma pessoa.
+const PERMITIDOS = new Set(["lib/publicaciones/efectos.ts", "lib/publicaciones/avisos-de-marca.ts"]);
 
 function arquivos(dir: string): string[] {
   return readdirSync(dir).flatMap((nome) => {

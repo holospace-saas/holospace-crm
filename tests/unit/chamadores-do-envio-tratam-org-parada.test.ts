@@ -48,6 +48,8 @@ const CHAMADORES: Record<string, string> = {
     "o 403 org_suspended vira false em `responder`/`enviaArquivo` (atender.ts): no envio do menu, tratado:false sem estado gravado e o despacho segue para o gate, que nega a org parada; no meio do menu, cai para a fila e grava 'concluído', que vence em 24 h — nada é retentado",
   "lib/publicaciones/efectos.ts":
     "o cron publicaciones-worker já tira a org parada antes de preparar; se a suspensão chegar no meio, o erro cai no catch de ejecucion.ts e a corrida vira failed (error_al_enviar), sem reintento: nada gravado como enviado",
+  "lib/publicaciones/avisos-de-marca.ts":
+    "aviso best-effort ao grupo de aprovação quando alguém frena ou retoma uma marca: o 403 org_suspended (e qualquer falha) cai no catch próprio, vira log e devolve enviado:false — sem fila, sem retentativa e nada gravado como enviado; a ação de frear/retomar já ficou gravada antes",
   "lib/ouvidoria/whatsapp.ts":
     "envio best-effort do fluxo: o 403 org_suspended (e qualquer falha de envio) vira log e o fluxo segue — sem fila, sem retentativa e sem desfecho gravado; a manifestação só nasce na confirmação",
 };

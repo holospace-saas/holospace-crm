@@ -11,8 +11,13 @@ import { audit } from "@/lib/audit";
 import { bufToBytea, encryptKey } from "@/lib/crypto/aes_gcm";
 import { criarIngestDeGrupoDb } from "@/lib/grupos/ingest";
 
+import { nomesDosAtendentesCom } from "@/lib/users/nome-do-atendente";
+
+import { avisoYaEnviado, enviarAvisoDeMarca, type ResultadoDelAviso } from "./avisos-de-marca";
+import { diaSemanaIso, fechaLocalComoTexto, fechaLocalDe, inicioDeLaSemana } from "./calendario";
 import { armarTexto } from "./contenido";
 import { FuenteError, leerFuente, resolverCelda } from "./fuente";
+import { planDelDia, restantesDeLaMarca, textoDelAvisoDeMarca, type CampanaDelPlan, type CambioDeMarca, type EnvioDelDia } from "./plan";
 import { marcaEnPausa } from "./reglas";
 import type { CampanaEntrada, DestinoCambio, DestinoNuevo, FuenteNueva, FuentePausa } from "./schemas";
 
@@ -73,6 +78,50 @@ export async function listarFuentes(db: SupabaseClient, organizationId: string, 
   return ((data ?? []) as FilaDeFuente[]).map((f) => conPausa(f, now));
 }
 
+export type EstadoPor = "persona" | "regla_de_los_lunes" | null;
+
+/**
+ * Las marcas con su estado y DESDE CUÁNDO y POR QUIÉN, que es lo que la pantalla muestra junto a
+ * la etiqueta. Sale de la propia fila (`resumed_at`, la regla de los lunes) y del registro de
+ * auditoría (quién frenó o reanudó): no hay una segunda fuente de verdad que mantener.
+ */
+export async function listarMarcas(db: SupabaseClient, organizationId: string, now = new Date()) {
+  const fuentes = await listarFuentes(db, organizationId, now);
+  if (fuentes.length === 0) return [];
+  const { data: eventos, error } = await db
+    .from("api_audit_log")
+    .select("resource_id, actor_user_id, metadata, created_at")
+    .eq("organization_id", organizationId)
+    .in("action", ["publicaciones.fuente_pausa", "publicaciones.marca_frenada_por_la_regla"])
+    .in("resource_id", fuentes.map((f) => f.id))
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (error) falhou(error);
+  const filas = (eventos ?? []) as Array<{ resource_id: string; actor_user_id: string | null; metadata: Record<string, unknown> | null; created_at: string }>;
+  const nombres = await nomesDosAtendentesCom(db, organizationId, filas.map((e) => e.actor_user_id));
+  const ultimo = (id: string, accion: string) => filas.find((e) => e.resource_id === id && e.metadata?.accion === accion);
+  return fuentes.map((f) => {
+    let desde: string | null = f.created_at;
+    let quien: string | null = null;
+    let por: EstadoPor = null;
+    if (f.en_pausa && f.paused) {
+      const e = ultimo(f.id, "pausar");
+      desde = e?.created_at ?? null;
+      quien = e?.actor_user_id ? (nombres.get(e.actor_user_id) ?? null) : null;
+      por = "persona";
+    } else if (f.en_pausa) {
+      desde = inicioDeLaSemana(now, FUSO_PADRAO).toISOString();
+      por = "regla_de_los_lunes";
+    } else if (f.resumed_at) {
+      const e = ultimo(f.id, "retomar");
+      desde = f.resumed_at;
+      quien = e?.actor_user_id ? (nombres.get(e.actor_user_id) ?? null) : null;
+      por = "persona";
+    }
+    return { ...f, estado_desde: desde, estado_quien: quien, estado_por: por };
+  });
+}
+
 /**
  * Pausar o retomar una marca, o encender su pausa de cada lunes. Retomar solo cambia algo si la
  * marca estaba en pausa: así un toque de más no hace vencer lo que ya estaba por salir.
@@ -116,7 +165,20 @@ export async function cambiarPausaDeFuente(db: SupabaseClient, ctx: Contexto, fu
     requestId: ctx.requestId,
     metadata: { accion: cambio.accion ?? null, paused: data.paused, weekly_pause: data.weekly_pause },
   });
-  return conPausa(data as FilaDeFuente, now);
+  const despues = conPausa(data as FilaDeFuente, now);
+  // Solo un cambio REAL de estado avisa por WhatsApp (encender la regla de los lunes no frena hoy).
+  const antes = conPausa(actual as FilaDeFuente, now);
+  let aviso: ResultadoDelAviso | null = null;
+  if (antes.en_pausa !== despues.en_pausa) {
+    const quien = (await nomesDosAtendentesCom(db, ctx.organizationId, [ctx.actorUserId])).get(ctx.actorUserId) ?? null;
+    // Lo que todavía sale (al reanudar) o deja de salir (al frenar) se calcula con el estado de ANTES.
+    const plan = await planDeHoy(db, ctx.organizationId, now, { [data.id]: antes });
+    const cambioDeMarca: CambioDeMarca = despues.en_pausa ? "frenada" : "reanudada";
+    const restantes = restantesDeLaMarca(plan, data.id, now);
+    const texto = textoDelAvisoDeMarca(cambioDeMarca, data.name, quien, restantes);
+    aviso = await enviarAvisoDeMarca(db, ctx.organizationId, data.id, texto, `publicaciones:marca:${data.id}:${cambioDeMarca}:${ctx.requestId}`);
+  }
+  return { ...despues, aviso };
 }
 
 export async function crearFuente(db: SupabaseClient, ctx: Contexto, entrada: FuenteNueva) {
@@ -290,7 +352,7 @@ export async function actualizarDestino(db: SupabaseClient, ctx: Contexto, desti
 
 /** Saca un grupo de Publicaciones (el grupo sigue encendido en Conexiones). Se va de las campañas; las corridas viejas conservan su historial. */
 export async function quitarDestino(db: SupabaseClient, ctx: Contexto, destinoId: string) {
-  const { data, error } = await db.from("publication_destinations").delete().eq("organization_id", ctx.organizationId).eq("id", destinoId).select("id");
+  const { data, error } = await db.from("publication_destinations").delete().eq("organization_id", ctx.organizationId).eq("id", destinoId).select("id, name");
   if (error) falhou(error);
   if (!data || data.length === 0) throw new PublicacionError("destino_nao_encontrado");
   await audit({
@@ -300,6 +362,7 @@ export async function quitarDestino(db: SupabaseClient, ctx: Contexto, destinoId
     resourceType: "publication_destination",
     resourceId: destinoId,
     requestId: ctx.requestId,
+    metadata: { name: (data[0] as { name?: string }).name ?? null },
   });
 }
 
@@ -423,7 +486,7 @@ export async function pausarCampana(db: SupabaseClient, ctx: Contexto, campanaId
 }
 
 export async function eliminarCampana(db: SupabaseClient, ctx: Contexto, campanaId: string) {
-  const { data, error } = await db.from("publication_campaigns").delete().eq("organization_id", ctx.organizationId).eq("id", campanaId).select("id");
+  const { data, error } = await db.from("publication_campaigns").delete().eq("organization_id", ctx.organizationId).eq("id", campanaId).select("id, name");
   if (error) falhou(error);
   if (!data || data.length === 0) throw new PublicacionError("campana_nao_encontrada");
   await audit({
@@ -433,6 +496,7 @@ export async function eliminarCampana(db: SupabaseClient, ctx: Contexto, campana
     resourceType: "publication_campaign",
     resourceId: campanaId,
     requestId: ctx.requestId,
+    metadata: { name: (data[0] as { name?: string }).name ?? null },
   });
 }
 
@@ -619,4 +683,258 @@ export async function vistaPreviaDeCampana(db: SupabaseClient, organizationId: s
     if (e instanceof FuenteError) return { disponible: false as const, motivo: e.message };
     throw e;
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hoy, avisos de los lunes e historial
+// ---------------------------------------------------------------------------------------------
+
+type EstadoDeMarca = { en_pausa: boolean; resumed_at: string | null };
+
+/**
+ * Lo que sale hoy, campaña por campaña y horario por horario, con su estado. `marcas` permite
+ * calcularlo con el estado de una marca distinto del guardado (el de antes de un cambio).
+ */
+export async function planDeHoy(db: SupabaseClient, organizationId: string, now = new Date(), marcas: Record<string, EstadoDeMarca> = {}): Promise<EnvioDelDia[]> {
+  const hoy = fechaLocalDe(now, FUSO_PADRAO);
+  const [campanas, fuentes, destinos, corridas] = await Promise.all([
+    listarCampanas(db, organizationId),
+    listarFuentes(db, organizationId, now),
+    db.from("publication_destinations").select("id, name, paused, daily_cap, send_until").eq("organization_id", organizationId),
+    db.from("publication_runs").select("id, destination_id, campaign_slot_id, scheduled_for, state, state_reason, sent_at").eq("organization_id", organizationId).eq("local_date", fechaLocalComoTexto(hoy)),
+  ]);
+  if (destinos.error) falhou(destinos.error);
+  if (corridas.error) falhou(corridas.error);
+  return planDelDia({
+    hoy,
+    weekday: diaSemanaIso(hoy),
+    now,
+    timezone: FUSO_PADRAO,
+    campanas: campanas as unknown as CampanaDelPlan[],
+    destinos: (destinos.data ?? []) as Array<{ id: string; name: string; paused: boolean; daily_cap: number; send_until: string | null }>,
+    marcas: fuentes.map((f) => ({ id: f.id, name: f.name, ...(marcas[f.id] ?? { en_pausa: f.en_pausa, resumed_at: f.resumed_at }) })),
+    corridas: (corridas.data ?? []) as Array<{ id: string; destination_id: string; campaign_slot_id: string | null; scheduled_for: string; state: string; state_reason: string | null; sent_at: string | null }>,
+  });
+}
+
+/** Desde qué hora del lunes sale el aviso de la regla: nadie quiere un mensaje a las 00:00. */
+const HORA_DEL_AVISO_DE_LUNES = 7;
+
+/**
+ * El aviso de la regla de los lunes: la marca se frena sola a las 00:00, y a partir de las 07:00 el
+ * grupo de aprobación recibe UN aviso por marca y por lunes (la clave lleva la fecha). Corre en
+ * cada pasada del cron; lo que ya se avisó se reconoce por el id del mensaje y no se repite.
+ * Devuelve cuántos avisos salieron en esta pasada (cada uno deja su fila de auditoría).
+ */
+export async function avisarFrenadasDeLunes(db: SupabaseClient, organizationIds: readonly string[], now = new Date()): Promise<number> {
+  const hoy = fechaLocalDe(now, FUSO_PADRAO);
+  if (diaSemanaIso(hoy) !== 1) return 0;
+  const hora = Number(new Intl.DateTimeFormat("en-GB", { timeZone: FUSO_PADRAO, hour: "2-digit", hourCycle: "h23" }).format(now));
+  if (hora < HORA_DEL_AVISO_DE_LUNES) return 0;
+  let enviados = 0;
+  for (const organizationId of organizationIds) {
+    const fuentes = (await listarFuentes(db, organizationId, now)).filter((f) => f.en_pausa && !f.paused && f.weekly_pause);
+    for (const f of fuentes) {
+      const clave = `publicaciones:marca:${f.id}:lunes:${fechaLocalComoTexto(hoy)}`;
+      if (await avisoYaEnviado(db, organizationId, clave)) continue;
+      const restantes = restantesDeLaMarca(await planDeHoy(db, organizationId, now), f.id, now);
+      const r = await enviarAvisoDeMarca(db, organizationId, f.id, textoDelAvisoDeMarca("frenada_por_la_regla_de_los_lunes", f.name, null, restantes), clave);
+      if (!r.enviado) continue;
+      enviados++;
+      await audit({
+        action: "publicaciones.marca_frenada_por_la_regla",
+        organizationId,
+        resourceType: "publication_source",
+        resourceId: f.id,
+        requestId: clave,
+        bypassedRls: true,
+        metadata: { accion: "frenada_por_la_regla", aviso_grupos: r.grupos.length },
+      });
+    }
+  }
+  return enviados;
+}
+
+export type TipoDeEvento = "enviada" | "aprobada" | "rechazada" | "no_salio" | "vista_previa" | "frenada" | "reanudada" | "regla" | "campana" | "grupo" | "configuracion";
+
+export interface EventoDelHistorial {
+  cuando: string;
+  marcaId: string | null;
+  tipo: TipoDeEvento;
+  /** Texto ya armado (castellano), sin el «quién». */
+  que: string;
+  /** Nombre de la persona; null = el sistema. */
+  quien: string | null;
+}
+
+const hhmmLocal = (iso: string) => new Intl.DateTimeFormat("es-AR", { timeZone: FUSO_PADRAO, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+
+/** Por qué no salió, en palabras. Los códigos son los de `ejecucion.ts` y `reglas.ts`. */
+export const MOTIVOS_EN_PALABRAS: Record<string, string> = {
+  marca_en_pausa: "la marca estaba frenada",
+  sin_aprobacion_a_tiempo: "nadie aprobó a tiempo",
+  rechazada_por_el_aprobador: "la rechazaron en WhatsApp",
+  rechazada_en_pantalla: "la rechazaron en la pantalla",
+  tope_diario: "el grupo ya tenía su máximo del día",
+  fora_do_horario_do_grupo: "pasó la hora límite del grupo",
+  corrida_vencida: "se hizo tarde para enviarla",
+  contenido_invalido: "el contenido del sitio no servía",
+  envio_rechazado: "WhatsApp rechazó el envío",
+  error_al_enviar: "falló el envío",
+  sin_aprobador: "no hay quién apruebe",
+  grupo_de_aprobacion_no_disponible: "el grupo de aprobación no está disponible",
+  grupo_sin_conversacion: "el grupo no tiene conversación",
+  fuera_de_tiempo: "se hizo tarde para prepararla",
+  slot_eliminado: "el horario se borró",
+  campana_pausada: "la campaña estaba pausada",
+  no_se_preparo: "no se preparó",
+};
+
+/**
+ * Todo lo que pasó en los últimos días, un renglón por cosa: lo que hizo una persona (del registro
+ * de auditoría) y lo que hizo el sistema (de las corridas: vista previa, aprobación, envío, lo que
+ * no salió y por qué). Más nuevo primero. Sirve para responder «¿por qué no salió?».
+ */
+export async function listarHistorial(db: SupabaseClient, organizationId: string, dias: number, now = new Date()): Promise<EventoDelHistorial[]> {
+  const desde = new Date(now.getTime() - dias * 86_400_000);
+  const [auditoria, corridas, campanas, fuentes, destinos] = await Promise.all([
+    db
+      .from("api_audit_log")
+      .select("action, actor_user_id, resource_id, metadata, created_at")
+      .eq("organization_id", organizationId)
+      .like("action", "publicaciones.%")
+      .gte("created_at", desde.toISOString())
+      .order("created_at", { ascending: false })
+      .limit(500),
+    db
+      .from("publication_runs")
+      .select("id, destination_id, campaign_slot_id, local_date, scheduled_for, state, state_reason, approved_at, approval_message_id, preview_message_id, sent_at, created_at")
+      .eq("organization_id", organizationId)
+      .gte("local_date", fechaLocalComoTexto(fechaLocalDe(desde, FUSO_PADRAO)))
+      .limit(2000),
+    db.from("publication_campaigns").select("id, name, source_id").eq("organization_id", organizationId),
+    db.from("publication_sources").select("id, name").eq("organization_id", organizationId),
+    db.from("publication_destinations").select("id, name").eq("organization_id", organizationId),
+  ]);
+  for (const r of [auditoria, corridas, campanas, fuentes, destinos]) if (r.error) falhou(r.error);
+  const camp = new Map(((campanas.data ?? []) as Array<{ id: string; name: string; source_id: string | null }>).map((c) => [c.id, c]));
+  const marca = new Map(((fuentes.data ?? []) as Array<{ id: string; name: string }>).map((f) => [f.id, f.name]));
+  const grupo = new Map(((destinos.data ?? []) as Array<{ id: string; name: string }>).map((d) => [d.id, d.name]));
+  const filasAud = (auditoria.data ?? []) as Array<{ action: string; actor_user_id: string | null; resource_id: string | null; metadata: Record<string, unknown> | null; created_at: string }>;
+  const nombres = await nomesDosAtendentesCom(db, organizationId, filasAud.map((a) => a.actor_user_id));
+  const out: EventoDelHistorial[] = [];
+
+  // Corridas: se agrupan por horario y día (una aprobación vale para todos los grupos).
+  const filasCor = (corridas.data ?? []) as Array<{ id: string; destination_id: string; campaign_slot_id: string | null; local_date: string; scheduled_for: string; state: string; state_reason: string | null; approved_at: string | null; approval_message_id: string | null; preview_message_id: string | null; sent_at: string | null; created_at: string }>;
+  const slotIds = [...new Set(filasCor.map((r) => r.campaign_slot_id).filter((x): x is string => !!x))];
+  const slotACampana = new Map<string, string>();
+  if (slotIds.length > 0) {
+    const { data, error } = await db.from("publication_campaign_slots").select("id, campaign_id").eq("organization_id", organizationId).in("id", slotIds);
+    if (error) falhou(error);
+    for (const x of (data ?? []) as Array<{ id: string; campaign_id: string }>) slotACampana.set(x.id, x.campaign_id);
+  }
+  const previas = [...new Set(filasCor.map((r) => r.preview_message_id).filter((x): x is string => !!x))];
+  const cuandoPrevia = new Map<string, string>();
+  if (previas.length > 0) {
+    const { data, error } = await db.from("messages").select("id, created_at").eq("organization_id", organizationId).in("id", previas);
+    if (error) falhou(error);
+    for (const m of (data ?? []) as Array<{ id: string; created_at: string }>) cuandoPrevia.set(m.id, m.created_at);
+  }
+  const lotes = new Map<string, typeof filasCor>();
+  for (const r of filasCor) {
+    const k = `${r.campaign_slot_id ?? r.id}|${r.local_date}`;
+    lotes.set(k, [...(lotes.get(k) ?? []), r]);
+  }
+  for (const rs of lotes.values()) {
+    const c = camp.get(slotACampana.get(rs[0]!.campaign_slot_id ?? "") ?? "");
+    const marcaId = c?.source_id ?? null;
+    const hora = hhmmLocal([...rs].sort((a, b) => a.scheduled_for.localeCompare(b.scheduled_for))[0]!.scheduled_for);
+    const titulo = c ? `${c.name} (${hora})` : `Publicación de las ${hora} (campaña ya reemplazada o eliminada)`;
+    const previa = rs.map((r) => r.preview_message_id && cuandoPrevia.get(r.preview_message_id)).find((x): x is string => !!x);
+    if (previa) out.push({ cuando: previa, marcaId, tipo: "vista_previa", que: `${titulo}: vista previa enviada para aprobar`, quien: null });
+    const porWhatsApp = rs.find((r) => r.approved_at && r.approval_message_id);
+    if (porWhatsApp) out.push({ cuando: porWhatsApp.approved_at!, marcaId, tipo: "aprobada", que: `${titulo}: OK en WhatsApp`, quien: null });
+    const enviadas = rs.filter((r) => r.state === "sent" && r.sent_at).sort((a, b) => a.sent_at!.localeCompare(b.sent_at!));
+    if (enviadas.length > 0) {
+      const desdeH = hhmmLocal(enviadas[0]!.sent_at!);
+      const hastaH = hhmmLocal(enviadas[enviadas.length - 1]!.sent_at!);
+      out.push({ cuando: enviadas[enviadas.length - 1]!.sent_at!, marcaId, tipo: "enviada", que: `${titulo} enviada a ${enviadas.length} de ${rs.length} ${rs.length === 1 ? "grupo" : "grupos"} (${desdeH === hastaH ? desdeH : `${desdeH} a ${hastaH}`})`, quien: null });
+    }
+    const caidas = rs.filter((r) => ["expired", "failed", "rejected", "skipped"].includes(r.state));
+    const porMotivo = new Map<string, typeof caidas>();
+    for (const r of caidas) porMotivo.set(r.state_reason ?? "", [...(porMotivo.get(r.state_reason ?? "") ?? []), r]);
+    for (const [motivo, xs] of porMotivo) {
+      const tipo: TipoDeEvento = xs[0]!.state === "rejected" ? "rechazada" : "no_salio";
+      // La rechazada en pantalla ya tiene su renglón con el nombre de quien la rechazó.
+      if (motivo === "rechazada_en_pantalla") continue;
+      const dondeGrupos = xs.length === rs.length ? "" : ` en ${xs.map((r) => grupo.get(r.destination_id) ?? "un grupo").join(", ")}`;
+      out.push({ cuando: xs[0]!.scheduled_for, marcaId, tipo, que: `${titulo}: no salió${dondeGrupos}, ${MOTIVOS_EN_PALABRAS[motivo] ?? motivo}`, quien: null });
+    }
+  }
+
+  for (const a of filasAud) {
+    const quien = a.actor_user_id ? (nombres.get(a.actor_user_id) ?? "Alguien del equipo") : null;
+    const m = a.metadata ?? {};
+    const id = a.resource_id ?? "";
+    const ev = (tipo: TipoDeEvento, que: string, marcaId: string | null = null) => out.push({ cuando: a.created_at, marcaId, tipo, que, quien });
+    switch (a.action) {
+      case "publicaciones.fuente_pausa":
+        if (m.accion === "pausar") ev("frenada", `${marca.get(id) ?? "Marca"} frenada`, id);
+        else if (m.accion === "retomar") ev("reanudada", `${marca.get(id) ?? "Marca"} reanudada`, id);
+        else ev("regla", `${marca.get(id) ?? "Marca"}: regla de los lunes ${m.weekly_pause ? "encendida" : "apagada"}`, id);
+        break;
+      case "publicaciones.marca_frenada_por_la_regla":
+        ev("frenada", `${marca.get(id) ?? "Marca"} frenada por la regla de los lunes (aviso enviado)`, id);
+        break;
+      case "publicaciones.campana_guardada": {
+        const c = camp.get(id);
+        const nombre = c?.name ?? "Una campaña que ya no existe";
+        if (m.unida === true && Array.isArray(m.antes)) {
+          const antes = (m.antes as unknown[]).filter((x): x is string => typeof x === "string");
+          ev("campana", antes.length === 1 ? `${nombre}: antes se llamaba «${antes[0]}»` : `${nombre}: une ${antes.map((x) => `«${x}»`).join(", ")}`, c?.source_id ?? null);
+        }
+        else if (m.creada === true) ev("campana", `${nombre} creada`, c?.source_id ?? null);
+        else if (Object.keys(m).length === 1 && "paused" in m) ev("campana", `${nombre} ${m.paused ? "pausada" : "reanudada"}`, c?.source_id ?? null);
+        else ev("campana", `${nombre} modificada`, c?.source_id ?? null);
+        break;
+      }
+      case "publicaciones.campana_eliminada":
+        if (typeof m.unida_en === "string" && typeof m.name === "string") ev("campana", `«${m.name}» unida en «${m.unida_en}»`, typeof m.source_id === "string" ? m.source_id : null);
+        else ev("campana", `${typeof m.name === "string" ? m.name : "Una campaña"} eliminada`);
+        break;
+      case "publicaciones.destino_creado":
+        ev("grupo", `${grupo.get(id) ?? "Un grupo"} agregado a Publicaciones`);
+        break;
+      case "publicaciones.destino_quitado":
+        ev("grupo", `${typeof m.name === "string" ? m.name : "Un grupo"} quitado de Publicaciones`);
+        break;
+      case "publicaciones.destino_updated": {
+        const campos = Array.isArray(m.campos) ? (m.campos as string[]) : [];
+        const nombre = grupo.get(id) ?? "Un grupo";
+        if (campos.length === 1 && campos[0] === "paused") ev("grupo", `${nombre} ${m.paused ? "pausado" : "reanudado"}`);
+        else {
+          const que = campos.map((x) => (x === "daily_cap" ? "máximo por día" : x === "send_until" ? "hora límite" : x === "name" ? "nombre" : x === "paused" ? (m.paused ? "pausado" : "reanudado") : x));
+          ev("grupo", `${nombre}: cambió ${que.join(", ")}`);
+        }
+        break;
+      }
+      case "publicaciones.corrida_resuelta": {
+        const r = filasCor.find((x) => x.id === id);
+        const c = r ? camp.get(slotACampana.get(r.campaign_slot_id ?? "") ?? "") : undefined;
+        const titulo = c ? `${c.name} (${hhmmLocal(r!.scheduled_for)})` : "Publicación";
+        ev(m.decision === "aprobar" ? "aprobada" : "rechazada", `${titulo}: ${m.decision === "aprobar" ? "aprobada" : "rechazada"} en la pantalla${r ? ` para ${grupo.get(r.destination_id) ?? "un grupo"}` : ""}`, c?.source_id ?? null);
+        break;
+      }
+      case "publicaciones.fuente_creada":
+        ev("configuracion", `Marca ${typeof m.name === "string" ? m.name : ""} conectada`.trim());
+        break;
+      case "publicaciones.aprobador_agregado":
+      case "publicaciones.aprobador_quitado":
+        ev("configuracion", a.action.endsWith("agregado") ? "Aprobador agregado" : "Aprobador quitado");
+        break;
+      default:
+        break;
+    }
+  }
+  return out.sort((x, y) => y.cuando.localeCompare(x.cuando));
 }

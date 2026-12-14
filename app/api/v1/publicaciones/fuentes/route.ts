@@ -10,7 +10,7 @@ import { requireRole } from "@/lib/auth/require-role";
 import { requireSupportWrite } from "@/lib/impersonate/support";
 import { respuestaDeError } from "@/lib/publicaciones/http";
 import { fuenteNuevaSchema } from "@/lib/publicaciones/schemas";
-import { crearFuente, listarFuentes } from "@/lib/publicaciones/servicio";
+import { crearFuente, listarMarcas } from "@/lib/publicaciones/servicio";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +20,7 @@ export async function GET(): Promise<Response> {
   const authz = await requireRole("manager", { requestId, resource: "publication_sources" });
   if (!authz.ok) return authz.response;
   try {
-    return ok(await listarFuentes(createAdminClient(), authz.org.orgId), { requestId });
+    return ok(await listarMarcas(createAdminClient(), authz.org.orgId), { requestId });
   } catch (err) {
     return respuestaDeError(err, requestId);
   }

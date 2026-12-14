@@ -1,6 +1,7 @@
 /**
  * GET/POST /api/v1/cron/publicaciones-worker — una pasada del ciclo de publicaciones a grupos
- * (preparar, pedir y leer la aprobación, enviar), minuto a minuto desde el scheduler.
+ * (preparar, pedir y leer la aprobación, enviar), minuto a minuto desde el scheduler, más el aviso
+ * de la regla de los lunes (`avisarFrenadasDeLunes`).
  *
  * La lógica vive en `lib/publicaciones/ejecucion.ts`; esta ruta solo autentica, llama y audita
  * CUANDO HUBO EFECTO. Una pasada que no hizo nada no es mutación y no ocupa una fila de
@@ -21,6 +22,7 @@ import { idsDeOrgsParadas } from "@/lib/organizacao/operante";
 import { crearEfectos } from "@/lib/publicaciones/efectos";
 import { rodarPublicaciones } from "@/lib/publicaciones/ejecucion";
 import { crearRepo } from "@/lib/publicaciones/repo-supabase";
+import { avisarFrenadasDeLunes } from "@/lib/publicaciones/servicio";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
@@ -51,13 +53,23 @@ async function handle(req: NextRequest): Promise<Response> {
       ...repo,
       orgsConFuncion: async () => (await repo.orgsConFuncion()).filter((id) => !paradas.has(id)),
     };
-    resultado = await rodarPublicaciones(operantes, crearEfectos(admin), new Date());
+    const now = new Date();
+    const ciclo = await rodarPublicaciones(operantes, crearEfectos(admin), now);
+    // El aviso de la regla de los lunes (una vez por marca y lunes, desde las 07:00). Si falla, el
+    // ciclo de envío ya corrió igual y la pasada siguiente lo vuelve a intentar.
+    let avisosDeLunes = 0;
+    try {
+      avisosDeLunes = await avisarFrenadasDeLunes(admin, await operantes.orgsConFuncion(), now);
+    } catch (err) {
+      logger.warn("[publicaciones-worker] aviso de los lunes falló", { requestId, error: err instanceof Error ? err.message : String(err) });
+    }
+    resultado = { ...ciclo, avisosDeLunes };
   } catch (err) {
     logger.error("[publicaciones-worker] pasada falló", { requestId, error: err instanceof Error ? err.message : String(err) });
     return fail("internal_error", "Failed to run publications round.", 500, { requestId });
   }
 
-  const huboEfecto = resultado.creadas + resultado.preparadas + resultado.falladas + resultado.aprobadas + resultado.rechazadas + resultado.vencidas + resultado.enviadas + resultado.falladasAlEnviar > 0;
+  const huboEfecto = resultado.creadas + resultado.preparadas + resultado.falladas + resultado.aprobadas + resultado.rechazadas + resultado.vencidas + resultado.enviadas + resultado.falladasAlEnviar + resultado.avisosDeLunes > 0;
   if (huboEfecto) {
     void audit({
       action: "cron.publicaciones_worker",

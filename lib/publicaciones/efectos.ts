@@ -31,7 +31,7 @@ const TIMEOUT_PIEZA_MS = 60_000;
 const LIMITE_LEYENDA = 1024;
 
 /** UUID v4-con-forma determinístico a partir de un texto: el mismo texto da siempre el mismo id. */
-function idDeterministico(texto: string): string {
+export function idDeterministico(texto: string): string {
   const h = createHash("sha256").update(texto).digest("hex");
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
