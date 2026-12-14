@@ -120,7 +120,7 @@ export function PantallaCampanas() {
                           grillaDeHorarios(c.slots)
                             .filter((f) => f.hora === hora && f.dias.has(d))
                             .map((f) => (
-                              <Link key={c.id} href={`/app/publicaciones/campanas/${c.id}`} className={`block rounded px-2 py-1 hover:opacity-80 ${color.get(c.source_id ?? "") ?? "bg-muted"} ${c.paused ? "opacity-50" : ""}`}>
+                              <Link key={c.id} href={`/app/publicaciones/campanas/${c.id}`} className={`block rounded-md px-2 py-1 hover:opacity-80 ${color.get(c.source_id ?? "") ?? "bg-muted"} ${c.paused ? "opacity-50" : ""}`}>
                                 <div className="font-medium">{nombreDeMarca(c.source_id)}</div>
                                 <div>{c.name.split(" · ").slice(1).join(" · ") || c.name}{c.content_type === "product_n" ? ` (${f.dias.get(d) ?? 1})` : ""}</div>
                               </Link>

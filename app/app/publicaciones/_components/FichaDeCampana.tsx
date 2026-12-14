@@ -454,7 +454,7 @@ export function FichaDeCampana({ id, duplicarDe }: { id: string | null; duplicar
                           {on && conProducto && (
                             <select
                               aria-label={`${t("Produto")} ${nombreDelDiaLargo(t, d)} ${f.hora}`}
-                              className="mr-1 h-7 rounded bg-background px-1 text-xs text-foreground"
+                              className="mr-1 h-7 rounded-md bg-background px-1 text-xs text-foreground"
                               value={f.dias[d] ?? 1}
                               onChange={(e) => set({ filas: b.filas.map((x) => (x.hora === f.hora ? { ...x, dias: { ...x.dias, [d]: Number(e.target.value) } } : x)) })}
                             >
