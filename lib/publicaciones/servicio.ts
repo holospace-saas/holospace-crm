@@ -13,7 +13,8 @@ import { criarIngestDeGrupoDb } from "@/lib/grupos/ingest";
 
 import { armarTexto } from "./contenido";
 import { FuenteError, leerFuente, resolverCelda } from "./fuente";
-import type { CampanaEntrada, DestinoCambio, DestinoNuevo, FuenteNueva } from "./schemas";
+import { marcaEnPausa } from "./reglas";
+import type { CampanaEntrada, DestinoCambio, DestinoNuevo, FuenteNueva, FuentePausa } from "./schemas";
 
 export type CodigoDeErro =
   | "grupo_nao_encontrado"
@@ -52,15 +53,70 @@ function falhou(error: { code?: string } | null, quandoDuplica?: CodigoDeErro): 
   throw new PublicacionError("erro_ao_gravar");
 }
 
-/** A chave nunca volta: a lista de fontes mostra só nome e endereço. */
-export async function listarFuentes(db: SupabaseClient, organizationId: string) {
+const FUSO_PADRAO = "America/Argentina/Buenos_Aires";
+
+type FilaDeFuente = { id: string; name: string; base_url: string; enabled: boolean; created_at: string; paused: boolean; weekly_pause: boolean; resumed_at: string | null };
+
+/** `en_pausa` ya resuelve la pausa de cada lunes: es lo que la pantalla muestra. */
+function conPausa(f: FilaDeFuente, now: Date) {
+  return { ...f, en_pausa: marcaEnPausa({ paused: f.paused, weeklyPause: f.weekly_pause, resumedAt: f.resumed_at ? new Date(f.resumed_at) : null }, now, FUSO_PADRAO) };
+}
+
+/** A chave nunca volta: a lista de fontes mostra só nome, endereço e a pausa da marca. */
+export async function listarFuentes(db: SupabaseClient, organizationId: string, now = new Date()) {
   const { data, error } = await db
     .from("publication_sources")
-    .select("id, name, base_url, enabled, created_at")
+    .select("id, name, base_url, enabled, created_at, paused, weekly_pause, resumed_at")
     .eq("organization_id", organizationId)
     .order("created_at");
   if (error) falhou(error);
-  return data ?? [];
+  return ((data ?? []) as FilaDeFuente[]).map((f) => conPausa(f, now));
+}
+
+/**
+ * Pausar o retomar una marca, o encender su pausa de cada lunes. Retomar solo cambia algo si la
+ * marca estaba en pausa: así un toque de más no hace vencer lo que ya estaba por salir.
+ */
+export async function cambiarPausaDeFuente(db: SupabaseClient, ctx: Contexto, fuenteId: string, cambio: FuentePausa, now = new Date()) {
+  const { data: actual, error: errA } = await db
+    .from("publication_sources")
+    .select("id, name, base_url, enabled, created_at, paused, weekly_pause, resumed_at")
+    .eq("organization_id", ctx.organizationId)
+    .eq("id", fuenteId)
+    .maybeSingle();
+  if (errA) falhou(errA);
+  if (!actual) throw new PublicacionError("fonte_nao_encontrada");
+  const parche: { paused?: boolean; weekly_pause?: boolean; resumed_at?: string } = {};
+  if (cambio.weekly_pause !== undefined) parche.weekly_pause = cambio.weekly_pause;
+  if (cambio.accion === "pausar") parche.paused = true;
+  if (cambio.accion === "retomar") {
+    const f = actual as FilaDeFuente;
+    const semanal = parche.weekly_pause ?? f.weekly_pause;
+    if (marcaEnPausa({ paused: f.paused, weeklyPause: semanal, resumedAt: f.resumed_at ? new Date(f.resumed_at) : null }, now, FUSO_PADRAO)) {
+      parche.paused = false;
+      parche.resumed_at = now.toISOString();
+    }
+  }
+  if (Object.keys(parche).length === 0) return conPausa(actual as FilaDeFuente, now);
+  const { data, error } = await db
+    .from("publication_sources")
+    .update(parche)
+    .eq("organization_id", ctx.organizationId)
+    .eq("id", fuenteId)
+    .select("id, name, base_url, enabled, created_at, paused, weekly_pause, resumed_at")
+    .maybeSingle();
+  if (error) falhou(error);
+  if (!data) throw new PublicacionError("fonte_nao_encontrada");
+  await audit({
+    action: "publicaciones.fuente_pausa",
+    organizationId: ctx.organizationId,
+    actorUserId: ctx.actorUserId,
+    resourceType: "publication_source",
+    resourceId: data.id,
+    requestId: ctx.requestId,
+    metadata: { accion: cambio.accion ?? null, paused: data.paused, weekly_pause: data.weekly_pause },
+  });
+  return conPausa(data as FilaDeFuente, now);
 }
 
 export async function crearFuente(db: SupabaseClient, ctx: Contexto, entrada: FuenteNueva) {
@@ -216,7 +272,7 @@ export async function actualizarDestino(db: SupabaseClient, ctx: Contexto, desti
     .update(cambio)
     .eq("organization_id", ctx.organizationId)
     .eq("id", destinoId)
-    .select("id, name, daily_cap, timezone, paused")
+    .select("id, name, daily_cap, timezone, paused, send_until")
     .maybeSingle();
   if (error) falhou(error);
   if (!data) throw new PublicacionError("destino_nao_encontrado");

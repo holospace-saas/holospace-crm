@@ -98363,6 +98363,16 @@ notify pgrst, 'reload schema';
 alter table public.publication_campaigns
   add column if not exists approval_group_id uuid references public.channel_session_groups(id) on delete set null;
 
+-- ---- publicações: pausa por marca e hora-limite por grupo (migration 9686) ----
+-- Espelho de supabase/migrations/20261214150000_9686_publicaciones_pausa_por_marca_y_hora_limite.sql.
+alter table public.publication_sources
+  add column if not exists paused boolean not null default false,
+  add column if not exists weekly_pause boolean not null default false,
+  add column if not exists resumed_at timestamptz;
+
+alter table public.publication_destinations
+  add column if not exists send_until time;
+
 -- ---- posse dos objetos de public converge de novo, no fim do arquivo (migration 9651) ----
 --
 -- A chamada de cima alinhou o que o apêndice já tinha criado até os módulos serem reaplicados.

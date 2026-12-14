@@ -85,3 +85,17 @@ export function corridasDoDia(slots: readonly SlotDaGrade[], f: FechaLocal, time
 export function inicioDoPreparo(scheduledFor: Date, minutosAntes: number): Date {
   return new Date(scheduledFor.getTime() - minutosAntes * 60_000);
 }
+
+/** Minutos desde a meia-noite LOCAL do instante (0..1439). */
+export function minutosLocales(instante: Date, timezone: string): number {
+  const w = wallClock(instante, timezone);
+  return w.h * 60 + w.mi;
+}
+
+/** O começo (segunda 00:00 local) da semana do instante. */
+export function inicioDeLaSemana(instante: Date, timezone: string): Date {
+  const f = fechaLocalDe(instante, timezone);
+  const dia = diaSemanaIso(f);
+  const lunes = new Date(Date.UTC(f.y, f.mo - 1, f.d - (dia - 1)));
+  return instantFromWall(lunes.getUTCFullYear(), lunes.getUTCMonth() + 1, lunes.getUTCDate(), 0, timezone);
+}

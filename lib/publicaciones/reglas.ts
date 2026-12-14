@@ -8,6 +8,7 @@
  * `false`, que pode voltar a ser avaliada no próximo tique.
  */
 import { horaNoFuso } from "@/lib/campanhas/relogio";
+import { inicioDeLaSemana, minutosLocales } from "./calendario";
 
 export type MotivoDeNaoEnviar =
   | "funcion_apagada"
@@ -17,7 +18,8 @@ export type MotivoDeNaoEnviar =
   | "ainda_nao_e_hora"
   | "corrida_vencida"
   | "fora_da_janela"
-  | "tope_diario";
+  | "tope_diario"
+  | "fora_do_horario_do_grupo";
 
 export type DecisaoDeEnvio =
   | { enviar: true }
@@ -26,7 +28,8 @@ export type DecisaoDeEnvio =
 export interface EntradaDeEnvio {
   now: Date;
   run: { state: string; scheduledFor: Date };
-  destino: { paused: boolean; dailyCap: number; timezone: string };
+  /** `sendUntilMin`: minutos locais depois dos quais o grupo não recebe nada (`null` = sem limite). */
+  destino: { paused: boolean; dailyCap: number; timezone: string; sendUntilMin?: number | null };
   /** `organizations.settings.publicaciones.enabled === true`. */
   funcionAtiva: boolean;
   /** O grupo continua ligado em Conexões › Grupos. */
@@ -54,10 +57,40 @@ export function decidirEnvio(e: EntradaDeEnvio): DecisaoDeEnvio {
   // Uma lista de preços das 10h publicada às 21h engana quem a lê: vence em vez de sair tarde.
   if (diff > e.toleranciaMin * 60_000) return nao("corrida_vencida", true);
 
+  // A regra do grupo ("nada depois das 20") vale mesmo para o que foi aprovado: passou, não sai hoje.
+  if (e.destino.sendUntilMin != null && minutosLocales(e.now, e.destino.timezone) >= e.destino.sendUntilMin) {
+    return nao("fora_do_horario_do_grupo", true);
+  }
+
   const hora = horaNoFuso(e.now, e.destino.timezone);
   if (hora < e.janela.desde || hora >= e.janela.ate) return nao("fora_da_janela", false);
 
   if (e.enviadasHoje + e.manuaisHoje >= e.destino.dailyCap) return nao("tope_diario", true);
 
   return { enviar: true };
+}
+
+/** A pausa de uma marca (a fonte de onde saem as listas e as peças). */
+export interface PausaDeMarca {
+  paused: boolean;
+  /** Toda segunda 00:00 (local) a marca entra em pausa sozinha, até alguém retomar. */
+  weeklyPause: boolean;
+  /** Quando retomaram pela última vez. */
+  resumedAt: Date | null;
+}
+
+/**
+ * A marca está esperando: pausa manual, ou a de toda segunda sem ninguém ter retomado desde a
+ * segunda 00:00. Enquanto espera, nada dela é preparado nem sai, em nenhum grupo.
+ */
+export function marcaEnPausa(p: PausaDeMarca | null, now: Date, timezone: string): boolean {
+  if (!p) return false;
+  if (p.paused) return true;
+  if (!p.weeklyPause) return false;
+  return p.resumedAt === null || p.resumedAt.getTime() < inicioDeLaSemana(now, timezone).getTime();
+}
+
+/** O que estava marcado para antes de retomarem ficou na pausa: não sai tarde. */
+export function quedoEnLaPausa(p: PausaDeMarca | null, scheduledFor: Date): boolean {
+  return !!p?.resumedAt && scheduledFor.getTime() <= p.resumedAt.getTime();
 }

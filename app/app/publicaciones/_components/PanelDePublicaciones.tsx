@@ -48,6 +48,7 @@ type Destino = {
   name: string;
   daily_cap: number;
   paused: boolean;
+  send_until?: string | null;
   group: { subject: string | null } | null;
   campaigns: Array<{ id: string; name: string; paused: boolean; slots: Horario[] }>;
 };
@@ -65,7 +66,7 @@ type Corrida = {
   pieza_mime?: string | null;
 };
 type GrupoLibre = { id: string; subject: string | null };
-type Fuente = { id: string; name: string; base_url: string };
+type Fuente = { id: string; name: string; base_url: string; en_pausa?: boolean; weekly_pause?: boolean };
 type Aprobador = { id: string; contact_id: string; contacts: { name: string | null; display_name: string | null } | null };
 type Lista = { ref: string; nombre: string };
 type Contacto = { id: string; display_name?: string | null; name?: string | null };
@@ -219,6 +220,7 @@ export function PanelDePublicaciones({ podeCriarFonte }: { podeCriarFonte: boole
           ))}
         </Card>
       )}
+      {fuentes.length > 0 && <Marcas fuentes={fuentes} onCambio={() => void recarregar()} />}
       <div className="flex flex-wrap gap-1 border-b">
         {pestana("hoy", t("Hoje"))}
         {pestana("camp", t("Campanhas"))}
@@ -230,6 +232,62 @@ export function PanelDePublicaciones({ podeCriarFonte }: { podeCriarFonte: boole
       {tab === "grupos" && <Grupos destinos={destinos} libres={libres} onCambio={() => void recarregar()} />}
       {tab === "config" && <Configuracion fuentes={fuentes} aprobadores={aprobadores} podeCriarFonte={podeCriarFonte} onCambio={() => void recarregar()} />}
     </div>
+  );
+}
+
+/**
+ * Las marcas (fuentes) arriba de todo: los lunes cada una espera hasta que alguien confirme que sus
+ * listas están listas. Mientras espera, no sale nada de esa marca en ningún grupo.
+ */
+function Marcas({ fuentes, onCambio }: { fuentes: Fuente[]; onCambio: () => void }) {
+  const t = useT();
+  async function cambiar(f: Fuente, cuerpo: Record<string, unknown>) {
+    try {
+      await api(`/api/v1/publicaciones/fuentes/${f.id}`, { method: "PATCH", body: JSON.stringify(cuerpo) });
+      onCambio();
+    } catch {
+      toast.error(t("Não foi possível salvar."));
+    }
+  }
+  async function todas(accion: "pausar" | "retomar") {
+    try {
+      for (const f of fuentes) await api(`/api/v1/publicaciones/fuentes/${f.id}`, { method: "PATCH", body: JSON.stringify({ accion }) });
+      onCambio();
+    } catch {
+      toast.error(t("Não foi possível salvar."));
+      onCambio();
+    }
+  }
+  const algunaActiva = fuentes.some((f) => !f.en_pausa);
+  return (
+    <Card className="space-y-3 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="font-medium">{t("Marcas")}</div>
+          <p className="text-sm text-muted-foreground">{t("Enquanto uma marca espera as listas, nada dela sai em nenhum grupo. O que devia sair durante a pausa não sai depois.")}</p>
+        </div>
+        <Button variant="outline" onClick={() => void todas(algunaActiva ? "pausar" : "retomar")}>{algunaActiva ? t("Pausar tudo") : t("Retomar tudo")}</Button>
+      </div>
+      <div className="grid gap-3 md:grid-cols-2">
+        {fuentes.map((f) => (
+          <div key={f.id} className="space-y-2 rounded-md border p-3">
+            <div className="flex items-center justify-between gap-2">
+              <b>{f.name}</b>
+              <Badge variant={f.en_pausa ? "warning" : "success"}>{f.en_pausa ? t("Esperando as listas") : t("Publicando")}</Badge>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              {f.en_pausa
+                ? <Button size="sm" onClick={() => void cambiar(f, { accion: "retomar" })}>{t("Listas OK, retomar")}</Button>
+                : <Button size="sm" variant="outline" onClick={() => void cambiar(f, { accion: "pausar" })}>{t("Pausar")}</Button>}
+              <div className="flex items-center gap-2">
+                <Switch id={`semanal-${f.id}`} checked={!!f.weekly_pause} onCheckedChange={(v) => void cambiar(f, { weekly_pause: v })} />
+                <Label htmlFor={`semanal-${f.id}`}>{t("Pausar toda segunda até confirmar as listas")}</Label>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
   );
 }
 
@@ -563,6 +621,17 @@ function Grupos({ destinos, libres, onCambio }: { destinos: Destino[]; libres: G
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <Label htmlFor={`cap-${d.id}`}>{t("Máximo por dia")}</Label>
               <Input id={`cap-${d.id}`} className="w-16" defaultValue={String(d.daily_cap)} onBlur={(e) => Number(e.target.value) >= 1 && Number(e.target.value) !== d.daily_cap && void cambiar(d, { daily_cap: Number(e.target.value) })} />
+              <Label htmlFor={`ate-${d.id}`}>{t("Nada depois das")}</Label>
+              <Input
+                id={`ate-${d.id}`}
+                type="time"
+                className="w-28"
+                defaultValue={d.send_until ? hhmm(d.send_until) : ""}
+                onBlur={(e) => {
+                  const v = e.target.value ? e.target.value.slice(0, 5) : null;
+                  if (v !== (d.send_until ? hhmm(d.send_until) : null)) void cambiar(d, { send_until: v });
+                }}
+              />
               <Button size="sm" variant="ghost" onClick={() => void cambiar(d, { paused: !d.paused })}>{d.paused ? t("Retomar") : t("Pausar")}</Button>
               <Button size="sm" variant="ghost" onClick={() => void quitar(d)}>{t("Tirar de Publicações")}</Button>
             </div>

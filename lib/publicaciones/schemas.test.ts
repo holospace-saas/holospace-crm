@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { campanaSchema, destinoNuevoSchema, fuenteNuevaSchema } from "./schemas";
+import { campanaSchema, destinoCambioSchema, destinoNuevoSchema, fuenteNuevaSchema, fuentePausaSchema } from "./schemas";
 
 const G = "11111111-1111-4111-8111-111111111111";
 const base = {
@@ -58,5 +58,22 @@ describe("fuente y destino", () => {
     const d = destinoNuevoSchema.parse({ group_id: G, name: "Cantón - Referencias" });
     expect(d).toMatchObject({ daily_cap: 5, timezone: "America/Argentina/Buenos_Aires" });
     expect(destinoNuevoSchema.safeParse({ group_id: G, name: "x", timezone: "Marte/Olimpo" }).success).toBe(false);
+  });
+});
+
+describe("pausa de la marca y hora límite", () => {
+  it("la pausa acepta pausar, retomar y la de cada lunes; nada vacío ni otra acción", () => {
+    expect(fuentePausaSchema.parse({ accion: "retomar" })).toEqual({ accion: "retomar" });
+    expect(fuentePausaSchema.parse({ weekly_pause: true })).toEqual({ weekly_pause: true });
+    expect(fuentePausaSchema.safeParse({}).success).toBe(false);
+    expect(fuentePausaSchema.safeParse({ accion: "borrar" }).success).toBe(false);
+    expect(fuentePausaSchema.safeParse({ accion: "pausar", paused: true }).success).toBe(false);
+  });
+
+  it("la hora límite del grupo es HH:MM, y null la saca", () => {
+    expect(destinoCambioSchema.parse({ send_until: "20:00" })).toEqual({ send_until: "20:00" });
+    expect(destinoCambioSchema.parse({ send_until: null })).toEqual({ send_until: null });
+    expect(destinoCambioSchema.safeParse({ send_until: "8pm" }).success).toBe(false);
+    expect(destinoCambioSchema.safeParse({ send_until: "24:00" }).success).toBe(false);
   });
 });
