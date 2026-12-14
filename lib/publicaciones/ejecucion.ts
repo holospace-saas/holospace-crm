@@ -15,10 +15,10 @@
  */
 import { logger } from "@/lib/logger";
 import { interpretarRespuesta } from "./aprobacion";
-import { corridasDoDia, fechaLocalDe, fechaLocalComoTexto, inicioDoPreparo, instanteDoSlot, type SlotDaGrade } from "./calendario";
+import { corridasDoDia, fechaLocalDe, fechaLocalComoTexto, inicioDoPreparo, instanteDoSlot, minutosDoDia, minutosLocales, type SlotDaGrade } from "./calendario";
 import { armarTexto, conteudoDePublicacaoSchema, type ConteudoDePublicacao } from "./contenido";
 import { FuenteError, type ResolucionDeCelda } from "./fuente";
-import { decidirEnvio } from "./reglas";
+import { decidirEnvio, marcaEnPausa, quedoEnLaPausa, type PausaDeMarca } from "./reglas";
 
 export const MINUTOS_DE_PREPARO = 45;
 export const TOLERANCIA_MIN = 30;
@@ -38,6 +38,8 @@ export interface SlotDeDestino extends SlotDaGrade {
   source_id: string | null;
   header_text: string | null;
   footer_text: string | null;
+  /** La pausa de la marca (la fuente) de la campaña; `null` = sin fuente o sin pausa. */
+  marca?: PausaDeMarca | null;
 }
 
 /** La conversación donde se pide y se lee la aprobación de un horario: el grupo elegido o el chat del aprobador. */
@@ -54,6 +56,8 @@ export interface DestinoActivo {
   dailyCap: number;
   timezone: string;
   paused: boolean;
+  /** Hora local (`HH:MM`) después de la cual el grupo no recibe nada; `null` = sin límite. */
+  sendUntil?: string | null;
   group: { chatId: string; conversationId: string | null; enabled: boolean };
   slots: SlotDeDestino[];
   /** El aprobador de la organización (fase 1: el primero). Su conversación, en el número de este grupo, es el chat propio de Diego. */
@@ -142,10 +146,16 @@ function motivoDeFuente(e: unknown): string {
 async function crearLasDelDia(repo: Repo, d: DestinoActivo, now: Date, r: Resultado): Promise<void> {
   if (d.paused || !d.group.enabled) return;
   const hoy = fechaLocalDe(now, d.timezone);
+  const limite = d.sendUntil ? minutosDoDia(d.sendUntil) : null;
   for (const c of corridasDoDia(d.slots, hoy, d.timezone)) {
     const desde = inicioDoPreparo(c.scheduledFor, MINUTOS_DE_PREPARO).getTime();
     const hasta = c.scheduledFor.getTime() + TOLERANCIA_MIN * 60_000;
     if (now.getTime() < desde || now.getTime() > hasta) continue;
+    // Marca esperando listas, u horario que quedó dentro de la pausa: no se prepara nada.
+    const marca = d.slots.find((s) => s.id === c.slotId)?.marca ?? null;
+    if (marcaEnPausa(marca, now, d.timezone) || quedoEnLaPausa(marca, c.scheduledFor)) continue;
+    // Un horario que cae después de la hora límite del grupo nunca podría salir: ni se prepara.
+    if (limite !== null && minutosLocales(c.scheduledFor, d.timezone) >= limite) continue;
     const nueva = await repo.crearCorrida({ organizationId: d.organizationId, destinationId: d.id, slotId: c.slotId, localDate: c.localDate, scheduledFor: c.scheduledFor });
     if (nueva) r.creadas++;
   }
@@ -295,7 +305,7 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
   const decision = decidirEnvio({
     now,
     run: { state: c.state, scheduledFor: c.scheduledFor },
-    destino: { paused: d.paused, dailyCap: d.dailyCap, timezone: d.timezone },
+    destino: { paused: d.paused, dailyCap: d.dailyCap, timezone: d.timezone, sendUntilMin: d.sendUntil ? minutosDoDia(d.sendUntil) : null },
     funcionAtiva: true, // el cron solo recorre organizaciones con la función encendida
     grupoLigado: d.group.enabled,
     enviadasHoje: await repo.enviadasHoy(d.id, fechaLocalComoTexto(hoy)),
@@ -338,6 +348,23 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
   }
 }
 
+/**
+ * La marca de la corrida está en pausa (o la corrida quedó dentro de una pausa ya retomada): no se
+ * prepara, no se lee la aprobación y no se manda. Mientras la pausa sigue y todavía hay tiempo,
+ * espera; si ya no hay tiempo, o el horario pasó durante la pausa, vence: no sale tarde.
+ */
+async function frenadaPorLaMarca(repo: Repo, d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<boolean> {
+  const marca = d.slots.find((s) => s.id === c.slotId)?.marca ?? null;
+  const enPausa = marcaEnPausa(marca, now, d.timezone);
+  if (!enPausa && !quedoEnLaPausa(marca, c.scheduledFor)) return false;
+  if (enPausa && dentro(now, c) && now.getTime() < c.scheduledFor.getTime()) {
+    r.esperando++;
+    return true;
+  }
+  if (await repo.cambiarEstado(c.id, ["preparing", "awaiting_approval", "approved"], { state: "expired", state_reason: "marca_en_pausa" })) r.vencidas++;
+  return true;
+}
+
 /** Una pasada completa sobre todas las organizaciones que encendieron la función. */
 export async function rodarPublicaciones(repo: Repo, fx: Efectos, now: Date): Promise<Resultado> {
   const r = vacio();
@@ -349,6 +376,7 @@ export async function rodarPublicaciones(repo: Repo, fx: Efectos, now: Date): Pr
     for (const c of abiertas) {
       const d = porId.get(c.destinationId);
       if (!d) continue;
+      if (await frenadaPorLaMarca(repo, d, c, now, r)) continue;
       if (c.state === "preparing") await preparar(repo, fx, d, c, now, r);
       else if (c.state === "awaiting_approval") await leerRespuesta(repo, fx, destinos, d, c, now, r);
       else if (c.state === "approved") await enviar(repo, fx, d, c, now, r);

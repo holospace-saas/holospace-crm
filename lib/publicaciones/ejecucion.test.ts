@@ -427,3 +427,73 @@ describe("aviso en la conversación de aprobación al decidir", () => {
     });
   });
 });
+
+describe("pausa de la marca (los lunes, hasta confirmar las listas) y hora límite del grupo", () => {
+  // T() es el lunes 14/12/2026 en UTC; el horario del slot es 10:00 de Buenos Aires = 13:00 UTC.
+  const conMarca = (marca: SlotDeDestino["marca"], o: Partial<DestinoActivo> = {}) => destino({ slots: [slot({ marca })], ...o });
+  const lunesSinRetomar = { paused: false, weeklyPause: true, resumedAt: new Date("2026-12-11T18:00:00Z") };
+
+  it("el lunes, sin que nadie confirme las listas, no se prepara ni se pide aprobación", async () => {
+    const w = mundo(conMarca(lunesSinRetomar));
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    await rodarPublicaciones(w.repo, w.fx, T("13:10"));
+    expect(w.corridas).toHaveLength(0);
+    expect(w.previews).toHaveLength(0);
+  });
+
+  it("retomada antes de la hora, el horario sale normal", async () => {
+    const w = mundo(conMarca({ ...lunesSinRetomar, resumedAt: T("12:00") }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    await rodarPublicaciones(w.repo, w.fx, T("13:00"));
+    expect(w.enviados).toEqual(["run-1"]);
+  });
+
+  it("retomada después de la hora, ese horario no sale tarde", async () => {
+    const w = mundo(conMarca({ ...lunesSinRetomar, resumedAt: T("13:05") }));
+    await rodarPublicaciones(w.repo, w.fx, T("13:10"));
+    expect(w.corridas).toHaveLength(0);
+    expect(w.enviados).toHaveLength(0);
+  });
+
+  it("pausada con la publicación ya aprobada: espera, y si llega la hora en pausa, vence y no sale", async () => {
+    const marca = { paused: false, weeklyPause: false, resumedAt: null as Date | null };
+    const d = conMarca(marca);
+    const w = mundo(d);
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    expect(w.corridas[0]?.state).toBe("approved");
+    d.slots[0]!.marca = { ...marca, paused: true };
+    await rodarPublicaciones(w.repo, w.fx, T("12:50"));
+    expect(w.corridas[0]?.state).toBe("approved");
+    await rodarPublicaciones(w.repo, w.fx, T("13:00"));
+    expect(w.corridas[0]?.state).toBe("expired");
+    d.slots[0]!.marca = { paused: false, weeklyPause: false, resumedAt: T("13:02") };
+    await rodarPublicaciones(w.repo, w.fx, T("13:05"));
+    expect(w.enviados).toHaveLength(0);
+  });
+
+  it("un horario que cae después de la hora límite del grupo ni se prepara", async () => {
+    const w = mundo(destino({ sendUntil: "10:00" }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    expect(w.corridas).toHaveLength(0);
+    const v = mundo(destino({ sendUntil: "10:01" }));
+    await rodarPublicaciones(v.repo, v.fx, T("12:30"));
+    expect(v.corridas).toHaveLength(1);
+  });
+
+  it("aprobada pero demorada hasta la hora límite: se saltea, no sale", async () => {
+    const w = mundo(destino({ sendUntil: "10:05" }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    w.respuestas.push("ok");
+    await rodarPublicaciones(w.repo, w.fx, T("12:40"));
+    w.ritmo(false);
+    await rodarPublicaciones(w.repo, w.fx, T("13:01"));
+    w.ritmo(true);
+    await rodarPublicaciones(w.repo, w.fx, T("13:05"));
+    expect(w.corridas[0]?.state).toBe("skipped");
+    expect(w.enviados).toHaveLength(0);
+  });
+});

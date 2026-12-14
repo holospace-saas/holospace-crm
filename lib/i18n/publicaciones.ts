@@ -1,5 +1,14 @@
 /** Textos da tela de publicações a grupos (app/app/publicaciones). */
 export const TEXTOS_PUBLICACIONES = {
+  "Marcas": { es: "Marcas" },
+  "Enquanto uma marca espera as listas, nada dela sai em nenhum grupo. O que devia sair durante a pausa não sai depois.": { es: "Mientras una marca espera las listas, no sale nada de ella en ningún grupo. Lo que tenía que salir durante la pausa no sale después." },
+  "Pausar tudo": { es: "Pausar todo" },
+  "Retomar tudo": { es: "Reanudar todo" },
+  "Esperando as listas": { es: "Esperando las listas" },
+  "Publicando": { es: "Publicando" },
+  "Listas OK, retomar": { es: "Listas OK, retomar" },
+  "Pausar toda segunda até confirmar as listas": { es: "Pausar cada lunes hasta confirmar las listas" },
+  "Nada depois das": { es: "Nada después de las" },
   "1. O que se publica": { es: "1. Qué se publica" },
   "2. Quando": { es: "2. Cuándo" },
   "3. Em quais grupos": { es: "3. En qué grupos" },

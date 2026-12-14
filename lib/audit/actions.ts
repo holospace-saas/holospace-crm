@@ -1835,6 +1835,8 @@ export const AUDIT_ACTIONS = [
   // Publicações a grupos (migration 9673). Metadata leva só ids e nomes de campos alterados:
   // nunca a chave do site nem o texto das publicações.
   "publicaciones.fuente_creada",
+  // Pausar o retomar una marca, o su pausa de cada lunes (migration 9686). Metadata: acción y estado.
+  "publicaciones.fuente_pausa",
   "publicaciones.destino_creado",
   "publicaciones.destino_updated",
   "publicaciones.destino_quitado",

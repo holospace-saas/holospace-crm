@@ -42,6 +42,24 @@ export const destinoCambioSchema = z
     name: nome.optional(),
     daily_cap: z.number().int().min(1).max(20).optional(),
     paused: z.boolean().optional(),
+    /** Hora local después de la cual el grupo no recibe nada; `null` saca el límite. */
+    send_until: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Hora HH:MM.")
+      .nullable()
+      .optional(),
+  })
+  .strict()
+  .refine((c) => Object.keys(c).length > 0, "No hay nada para cambiar.");
+
+/**
+ * La pausa de una marca: `pausar` la frena ya; `retomar` la destraba (lo que tenía que salir
+ * mientras estuvo en pausa no sale tarde); `weekly_pause` la frena sola cada lunes 00:00.
+ */
+export const fuentePausaSchema = z
+  .object({
+    accion: z.enum(["pausar", "retomar"]).optional(),
+    weekly_pause: z.boolean().optional(),
   })
   .strict()
   .refine((c) => Object.keys(c).length > 0, "No hay nada para cambiar.");
@@ -122,4 +140,5 @@ export const aprobadorSchema = z.object({ contact_id: z.string().uuid() }).stric
 export type FuenteNueva = z.infer<typeof fuenteNuevaSchema>;
 export type DestinoNuevo = z.infer<typeof destinoNuevoSchema>;
 export type DestinoCambio = z.infer<typeof destinoCambioSchema>;
+export type FuentePausa = z.infer<typeof fuentePausaSchema>;
 export type CampanaEntrada = z.infer<typeof campanaSchema>;

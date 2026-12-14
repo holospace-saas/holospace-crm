@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { corridaCitada, interpretarRespuesta } from "./aprobacion";
 import { corridasDoDia, diaSemanaIso, fechaLocalDe, instanteDoSlot, minutosDoDia } from "./calendario";
 import { conteudoDePublicacaoSchema, lerConteudo } from "./contenido";
-import { decidirEnvio, type EntradaDeEnvio } from "./reglas";
+import { decidirEnvio, marcaEnPausa, quedoEnLaPausa, type EntradaDeEnvio } from "./reglas";
 
 const TZ = "America/Argentina/Buenos_Aires";
 
@@ -142,5 +142,51 @@ describe("regras de envio", () => {
   it("o tope diário conta as publicações e o que a pessoa mandou à mão", () => {
     expect(decidirEnvio({ ...base, enviadasHoje: 3, manuaisHoje: 1 })).toEqual({ enviar: true });
     expect(decidirEnvio({ ...base, enviadasHoje: 3, manuaisHoje: 2 })).toEqual({ enviar: false, motivo: "tope_diario", terminal: true });
+  });
+});
+
+describe("pausa de la marca y hora límite del grupo", () => {
+  const BA = (iso: string) => new Date(`${iso}-03:00`); // hora de Buenos Aires
+  const semanal = (resumedAt: Date | null) => ({ paused: false, weeklyPause: true, resumedAt });
+
+  it("la pausa de cada lunes arranca el lunes 00:00 local y no el domingo", () => {
+    const retomadaElViernes = semanal(BA("2026-12-11T15:00:00"));
+    expect(marcaEnPausa(retomadaElViernes, BA("2026-12-13T23:59:00"), TZ)).toBe(false); // domingo
+    expect(marcaEnPausa(retomadaElViernes, BA("2026-12-14T00:00:00"), TZ)).toBe(true); // lunes
+    expect(marcaEnPausa(retomadaElViernes, BA("2026-12-15T10:00:00"), TZ)).toBe(true); // sigue hasta que alguien retome
+  });
+
+  it("retomar el lunes destraba toda la semana; sin pausa semanal ni manual, nunca frena", () => {
+    expect(marcaEnPausa(semanal(BA("2026-12-14T14:00:00")), BA("2026-12-14T14:01:00"), TZ)).toBe(false);
+    expect(marcaEnPausa(semanal(BA("2026-12-14T14:00:00")), BA("2026-12-20T19:00:00"), TZ)).toBe(false);
+    expect(marcaEnPausa(semanal(null), BA("2026-12-16T10:00:00"), TZ)).toBe(true); // recién encendida: arranca frenada
+    expect(marcaEnPausa({ paused: false, weeklyPause: false, resumedAt: null }, BA("2026-12-14T10:00:00"), TZ)).toBe(false);
+    expect(marcaEnPausa({ paused: true, weeklyPause: false, resumedAt: null }, BA("2026-12-16T10:00:00"), TZ)).toBe(true);
+    expect(marcaEnPausa(null, BA("2026-12-14T10:00:00"), TZ)).toBe(false);
+  });
+
+  it("lo que estaba marcado para antes de retomar quedó en la pausa", () => {
+    const p = semanal(BA("2026-12-14T14:00:00"));
+    expect(quedoEnLaPausa(p, BA("2026-12-14T11:00:00"))).toBe(true);
+    expect(quedoEnLaPausa(p, BA("2026-12-14T15:00:00"))).toBe(false);
+    expect(quedoEnLaPausa(semanal(null), BA("2026-12-14T11:00:00"))).toBe(false);
+  });
+
+  it("después de la hora límite del grupo no sale, aunque esté aprobada y dentro de la tolerancia", () => {
+    const run = { state: "approved", scheduledFor: BA("2026-12-14T19:54:00") };
+    const base: EntradaDeEnvio = {
+      now: BA("2026-12-14T19:59:00"),
+      run,
+      destino: { paused: false, dailyCap: 6, timezone: TZ, sendUntilMin: 20 * 60 },
+      funcionAtiva: true,
+      grupoLigado: true,
+      enviadasHoje: 0,
+      manuaisHoje: 0,
+      janela: { desde: 7, ate: 22 },
+      toleranciaMin: 30,
+    };
+    expect(decidirEnvio(base)).toEqual({ enviar: true });
+    expect(decidirEnvio({ ...base, now: BA("2026-12-14T20:00:00") })).toEqual({ enviar: false, motivo: "fora_do_horario_do_grupo", terminal: true });
+    expect(decidirEnvio({ ...base, now: BA("2026-12-14T20:10:00"), destino: { ...base.destino, sendUntilMin: null } })).toEqual({ enviar: true });
   });
 });

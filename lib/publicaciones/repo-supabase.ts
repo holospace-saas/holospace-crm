@@ -49,12 +49,12 @@ export function crearRepo(db: SupabaseClient): Repo {
     async destinos(organizationId) {
       const { data: filas, error } = await db
         .from("publication_destinations")
-        .select("id, organization_id, channel_session_id, group_id, name, daily_cap, timezone, paused")
+        .select("id, organization_id, channel_session_id, group_id, name, daily_cap, timezone, paused, send_until")
         .eq("organization_id", organizationId);
       revisar(error, "destinos");
       const destinos = (filas ?? []) as Array<{
         id: string; organization_id: string; channel_session_id: string; group_id: string;
-        name: string; daily_cap: number; timezone: string; paused: boolean;
+        name: string; daily_cap: number; timezone: string; paused: boolean; send_until: string | null;
       }>;
       if (destinos.length === 0) return [];
       const ids = destinos.map((d) => d.id);
@@ -83,6 +83,18 @@ export function crearRepo(db: SupabaseClient): Repo {
         ? { data: [] as Array<{ id: string; campaign_id: string; weekday: number; local_time: string; product_index: number | null }>, error: null }
         : await db.from("publication_campaign_slots").select("id, campaign_id, weekday, local_time, product_index").eq("organization_id", organizationId).in("campaign_id", campIds);
       revisar(slots.error, "slots");
+      // La pausa de cada marca (fuente): manual, o la de cada lunes hasta que alguien retome.
+      const fuenteIds = [...new Set(camps.map((c) => c.source_id).filter((x): x is string => !!x))];
+      const fuentes = fuenteIds.length === 0
+        ? { data: [] as Array<{ id: string; paused: boolean; weekly_pause: boolean; resumed_at: string | null }>, error: null }
+        : await db.from("publication_sources").select("id, paused, weekly_pause, resumed_at").eq("organization_id", organizationId).in("id", fuenteIds);
+      revisar(fuentes.error, "fuentes");
+      const pausaDe = new Map(
+        ((fuentes.data ?? []) as Array<{ id: string; paused: boolean; weekly_pause: boolean; resumed_at: string | null }>).map((f) => [
+          f.id,
+          { paused: f.paused, weeklyPause: f.weekly_pause, resumedAt: f.resumed_at ? new Date(f.resumed_at) : null },
+        ]),
+      );
 
       const aprobadorDeLaOrg = (aprobadores.data ?? [])[0] as { contact_id: string } | undefined;
       const out: DestinoActivo[] = [];
@@ -166,6 +178,7 @@ export function crearRepo(db: SupabaseClient): Repo {
               source_id: c.source_id,
               header_text: c.header_text,
               footer_text: c.footer_text,
+              marca: c.source_id ? (pausaDe.get(c.source_id) ?? null) : null,
             });
           }
         }
@@ -177,6 +190,7 @@ export function crearRepo(db: SupabaseClient): Repo {
           dailyCap: d.daily_cap,
           timezone: d.timezone,
           paused: d.paused,
+          sendUntil: d.send_until ? String(d.send_until).slice(0, 5) : null,
           group: { chatId: g.group_chat_id, conversationId: g.conversation_id, enabled: g.enabled },
           slots: horarios,
           aprobador,

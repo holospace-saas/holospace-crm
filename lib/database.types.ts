@@ -13841,6 +13841,7 @@ export type Database = {
           name: string;
           organization_id: string;
           paused: boolean;
+          send_until: string | null;
           timezone: string;
           updated_at: string;
         };
@@ -13854,6 +13855,7 @@ export type Database = {
           name: string;
           organization_id: string;
           paused?: boolean;
+          send_until?: string | null;
           timezone?: string;
           updated_at?: string;
         };
@@ -13866,6 +13868,7 @@ export type Database = {
           name?: string;
           organization_id?: string;
           paused?: boolean;
+          send_until?: string | null;
           timezone?: string;
           updated_at?: string;
         };
@@ -14163,7 +14166,10 @@ export type Database = {
           kind: string;
           name: string;
           organization_id: string;
+          paused: boolean;
+          resumed_at: string | null;
           updated_at: string;
+          weekly_pause: boolean;
         };
         ComputedFields: never;
         Insert: {
@@ -14177,7 +14183,10 @@ export type Database = {
           kind?: string;
           name: string;
           organization_id: string;
+          paused?: boolean;
+          resumed_at?: string | null;
           updated_at?: string;
+          weekly_pause?: boolean;
         };
         Update: {
           api_key_encrypted?: string;
@@ -14190,7 +14199,10 @@ export type Database = {
           kind?: string;
           name?: string;
           organization_id?: string;
+          paused?: boolean;
+          resumed_at?: string | null;
           updated_at?: string;
+          weekly_pause?: boolean;
         };
         Relationships: [
           {
