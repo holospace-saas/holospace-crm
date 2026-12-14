@@ -177,12 +177,17 @@ export function motivoEnPalabras(t: Traductor, motivo: string | null): string {
     case "fora_do_horario_do_grupo": return t("passou do horário limite do grupo");
     case "corrida_vencida": return t("ficou tarde para enviar");
     case "contenido_invalido": return t("o conteúdo do site não servia");
+    case "campana_modificada_despues": return t("a campanha foi alterada depois desse horário");
+    case "grupos_en_pausa": return t("os grupos estavam pausados");
+    case "tres_intentos": return t("o WhatsApp falhou nas 3 tentativas");
+    case "sin_confirmar": return t("o WhatsApp não respondeu: pode ter saído, olhe o grupo");
+    case "vista_previa_no_enviada": return t("não foi possível enviar a pré-visualização");
+    case "no_se_preparo": return t("o sistema não processou este horário");
     case "envio_rechazado": return t("o WhatsApp recusou o envio");
     case "error_al_enviar": return t("o envio falhou");
     case "sin_aprobador": return t("não há quem aprove");
     case "grupo_de_aprobacion_no_disponible": return t("o grupo de aprovação não está disponível");
     case "campana_pausada": return t("a campanha estava pausada");
-    case "no_se_preparo": return t("não foi preparada");
     default: return t("não foi preparada");
   }
 }
