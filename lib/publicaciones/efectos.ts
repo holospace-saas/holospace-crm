@@ -19,11 +19,13 @@ import type { HandlerCtx } from "@/lib/api/handlers/types";
 import { beginServiceAtOrigin } from "@/lib/atendimento/origem";
 import { canalTemRiscoDeBanimento } from "@/lib/channels/capabilities";
 import { asegurarDireccionDelSitio } from "./guarda";
+import { logger } from "@/lib/logger";
 import { subirMidiaDaConversa } from "@/lib/messaging/media/upload-da-conversa";
 import type { SendMessageInput } from "@/lib/schemas";
 
 import type { ConteudoDePublicacao } from "./contenido";
 import type { CorridaFila, DestinoActivo, Efectos, SlotDeDestino } from "./ejecucion";
+import { claveDeIntento, clasificarMensaje, type FilaDeMensaje, type ResultadoDeIntento } from "./intentos";
 import { leerFuente, resolverCelda, type ResolucionDeCelda } from "./fuente";
 
 const LIMITE_PIEZA_BYTES = 50 * 1024 * 1024;
@@ -99,6 +101,31 @@ export function crearEfectos(db: SupabaseClient): Efectos {
     return sendMessageHandler(db, ctx, entrada);
   };
 
+  /**
+   * Cómo terminó de verdad un mensaje. Lo que quedó en la cola general se cierra acá: si lo mandara
+   * otro proceso más tarde, saldría fuera de hora o junto con el próximo intento.
+   */
+  const cerrar = async (organizationId: string, messageId: string): Promise<ResultadoDeIntento | null> => {
+    const leer = async () => (await db.from("messages").select("status, external_id, error_code, error_message, metadata").eq("organization_id", organizationId).eq("id", messageId).maybeSingle()).data as (FilaDeMensaje & { metadata: Record<string, unknown> | null }) | null;
+    const m = await leer();
+    if (!m) return null;
+    if (m.status !== "queued") return clasificarMensaje(m);
+    const sinConexion = typeof m.metadata?.queued_reason === "string";
+    await db.from("messages").update({ status: "failed", error_code: sinConexion ? "publicacion_sin_conexion" : "publicacion_sin_respuesta", error_message: sinConexion ? "WhatsApp estaba desconectado." : "WhatsApp no contestó." }).eq("organization_id", organizationId).eq("id", messageId).eq("status", "queued");
+    const final = await leer();
+    return final ? clasificarMensaje(final) : null;
+  };
+
+  /** La conversación y el contexto para escribirle a quien aprueba. */
+  const haciaAprobacion = async (d: DestinoActivo, slot: SlotDeDestino, clave: string): Promise<{ conversationId: string; ctx: HandlerCtx } | null> => {
+    const base = { organization_id: d.organizationId, actor: { type: "webhook_source" as const, id: clave }, internalMessageId: idDeterministico(clave), requestId: clave, publicacionAprobada: true as const };
+    if (slot.grupo_aprobacion) return slot.grupo_aprobacion.enabled && slot.grupo_aprobacion.conversationId ? { conversationId: slot.grupo_aprobacion.conversationId, ctx: base } : null;
+    if (!d.aprobador) return null;
+    const boundary = await beginServiceAtOrigin(db, d.organizationId, d.aprobador.contactId, d.channelSessionId);
+    return { conversationId: boundary.conversation_id, ctx: { ...base, serviceBoundary: boundary } };
+  };
+  const conectado = async (d: DestinoActivo) => ((await db.from("channel_sessions").select("status").eq("organization_id", d.organizationId).eq("id", d.channelSessionId).maybeSingle()).data as { status: string } | null)?.status === "WORKING";
+
   return {
     async resolver(d: DestinoActivo, slot: SlotDeDestino): Promise<ResolucionDeCelda> {
       if (!slot.source_id) throw new Error("fuente_no_encontrada");
@@ -135,8 +162,8 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       };
     },
 
-    async enviarVistaPrevia(d, c, contenido, rutaVistaPrevia, slot) {
-      const clave = `publicaciones:preview:${c.id}`;
+    async enviarVistaPrevia(d, c, contenido, rutaVistaPrevia, slot, numero, lote) {
+      const clave = claveDeIntento(`publicaciones:preview:${c.id}`, numero);
       const texto = encabezadoDeVistaPrevia(d, c, slot, contenido.formato) + contenido.texto;
       // Con grupo de aprobación la vista previa sale directo a ese grupo (no hay ventana de servicio de un contacto que abrir);
       // sin grupo, al chat 1:1 del aprobador, como siempre.
@@ -155,9 +182,10 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       const m = await enviar(ctx, conversationId, contenido, texto, rutaVistaPrevia || null, {
         source: "publicaciones_preview",
         publication_run_id: c.id,
+        publication_lote: lote,
         idempotency_key: clave,
       });
-      if (m.status === "failed") throw new Error("vista_previa_rechazada");
+      if ((await cerrar(d.organizationId, m.id)) !== "salio") throw new Error("vista_previa_rechazada");
       return m.id;
     },
 
@@ -188,9 +216,28 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       if (m.status === "failed") throw new Error("aviso_rechazado");
     },
 
-    async enviarAlGrupo(d, c, contenido) {
+    async recordar(d, slot, c, texto) {
+      if (!c.previewMessageId || !(await conectado(d))) return;
+      const clave = `publicaciones:recordatorio:${c.previewMessageId}`;
+      const a = await haciaAprobacion(d, slot, clave);
+      if (!a) return;
+      const m = await sendMessageHandler(db, a.ctx, { conversation_id: a.conversationId, type: "text", body: texto, reply_to_message_id: c.previewMessageId, metadata: { source: "publicaciones_recordatorio", publication_run_id: c.id, idempotency_key: clave } });
+      await cerrar(d.organizationId, m.id);
+    },
+
+    async avisarFallas(d, slot, lotes, texto, numero) {
+      if (!(await conectado(d))) return;
+      const clave = claveDeIntento(`publicaciones:fallas:${[...lotes].sort().join(",")}`, numero);
+      const a = await haciaAprobacion(d, slot, clave);
+      if (!a) return;
+      const m = await sendMessageHandler(db, a.ctx, { conversation_id: a.conversationId, type: "text", body: texto, metadata: { source: "publicaciones_fallas", lotes: [...lotes], idempotency_key: clave } });
+      const fin = await cerrar(d.organizationId, m.id);
+      logger.info("publicaciones.aviso_de_fallas", { lotes: lotes.length, resultado: fin });
+    },
+
+    async enviarAlGrupo(d, c, contenido, numero) {
       if (!d.group.conversationId) throw new Error("grupo_sin_conversacion");
-      const clave = `publicaciones:envio:${c.id}`;
+      const clave = claveDeIntento(`publicaciones:envio:${c.id}`, numero);
       const ctx: HandlerCtx = {
         organization_id: d.organizationId,
         actor: { type: "webhook_source", id: clave },
@@ -199,12 +246,20 @@ export function crearEfectos(db: SupabaseClient): Efectos {
         publicacionAprobada: true,
       };
       const ruta = contenido.arquivos[0]?.storage_path ?? null;
-      const m = await enviar(ctx, d.group.conversationId, contenido, contenido.texto, ruta, {
-        source: "publicaciones",
-        publication_run_id: c.id,
-        idempotency_key: clave,
-      });
-      return { messageId: m.id, fallo: m.status === "failed" };
+      const messageId = idDeterministico(clave);
+      try {
+        await enviar(ctx, d.group.conversationId, contenido, contenido.texto, ruta, {
+          source: "publicaciones",
+          publication_run_id: c.id,
+          intento: numero,
+          idempotency_key: clave,
+        });
+      } catch (e) {
+        const fin = await cerrar(d.organizationId, messageId);
+        if (fin === null) throw e; // no llegó ni a registrarse: no salió nada
+        return { messageId, resultado: fin };
+      }
+      return { messageId, resultado: (await cerrar(d.organizationId, messageId)) ?? "incierto" };
     },
 
     async ritmo(d, now) {

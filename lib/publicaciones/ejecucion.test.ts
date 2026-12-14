@@ -13,6 +13,7 @@ import {
 } from "./ejecucion";
 import { interpretarRespuesta } from "./aprobacion";
 import { FuenteError } from "./fuente";
+import { clasificarMensaje, type Intento, type ResultadoDeIntento } from "./intentos";
 
 const TZ = "America/Argentina/Buenos_Aires";
 const ORG = "org-1";
@@ -61,6 +62,12 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
   const previews: string[] = [];
   const leidas: string[] = [];
   const avisos: Array<{ corrida: string; decision: string; texto: string }> = [];
+  const intentos: Array<Intento & { clave: string }> = [];
+  const recordatorios: string[] = [];
+  const fallas: Array<{ lotes: readonly string[]; texto: string }> = [];
+  const cambios = new Map<string, { motivo: string | null; cuando: Date }>();
+  let resultados: ResultadoDeIntento[] = [];
+  let reloj = new Date(0);
   let avisoFalla = false;
   let ritmoPermite = true;
   let resolver: () => Promise<{ texto: string; pieza: null; origen: { lista: string | null; produto: number | null } }> = async () => ({
@@ -84,10 +91,15 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
       const c = corridas.find((x) => x.id === id);
       if (!c || !desde.includes(c.state)) return false;
       if (parche.state) c.state = parche.state as EstadoDeCorrida;
+      cambios.set(id, { motivo: parche.state_reason ?? null, cuando: reloj });
       if ("content" in parche) c.content = parche.content;
       if ("preview_message_id" in parche) c.previewMessageId = parche.preview_message_id ?? null;
       return true;
     },
+    intentos: async (_d, _c, _q, lote) => intentos.filter((i) => i.clave === lote),
+    corridasTrabadas: async (_o, antes) => corridas.filter((c) => c.state === "sending" && (cambios.get(c.id)?.cuando ?? reloj) < antes).map((c) => ({ ...c })),
+    corridasConFinal: async () => corridas.map((c) => ({ slotId: c.slotId, destinationId: c.destinationId, localDate: c.localDate, scheduledFor: c.scheduledFor, state: c.state, motivo: cambios.get(c.id)?.motivo ?? null, actualizada: cambios.get(c.id)?.cuando ?? reloj })),
+    avisosDeFalla: async () => new Map(fallas.flatMap((f) => f.lotes.map((l) => [l, { avisado: true, fallidos: 0 }] as const))),
     enviadasHoy: async () => sentToday,
     manualesHoy: async () => opciones.manualesHoy ?? 0,
     respuestasA: async (conv) => {
@@ -105,14 +117,24 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
       return `preview-${c.id}`;
     },
     enviarAlGrupo: async (_d, c) => {
-      enviados.push(c.id);
-      sentToday++;
-      return { messageId: `msg-${c.id}`, fallo: false };
+      const resultado = resultados.shift() ?? "salio";
+      intentos.push({ clave: c.id, messageId: `msg-${c.id}`, cuando: reloj, resultado, detalle: null });
+      if (resultado === "salio") {
+        enviados.push(c.id);
+        sentToday++;
+      }
+      return { messageId: `msg-${c.id}`, resultado };
     },
     ritmo: async () => ritmoPermite,
     avisarDecision: async (_d, _s, c, decision, texto) => {
       if (avisoFalla) throw new Error("canal caído");
       avisos.push({ corrida: c.id, decision, texto });
+    },
+    recordar: async (_d, _s, c) => {
+      if (!recordatorios.includes(c.previewMessageId!)) recordatorios.push(c.previewMessageId!);
+    },
+    avisarFallas: async (_d, _s, lotes, texto) => {
+      fallas.push({ lotes, texto });
     },
   };
 
@@ -125,6 +147,15 @@ function mundo(d: DestinoActivo, opciones: { enviadasHoy?: number; manualesHoy?:
     previews,
     leidas,
     avisos,
+    intentos,
+    recordatorios,
+    fallas,
+    falla: (...x: ResultadoDeIntento[]) => (resultados = x),
+    pasada: async (hhmm: string) => {
+      reloj = T(hhmm);
+      return rodarPublicaciones(repo, fx, reloj);
+    },
+    motivo: (id: string) => cambios.get(id)?.motivo,
     avisoFalla: (v: boolean) => (avisoFalla = v),
     ritmo: (v: boolean) => (ritmoPermite = v),
     fuente: (f: typeof resolver) => (resolver = f),
@@ -495,5 +526,134 @@ describe("pausa de la marca (los lunes, hasta confirmar las listas) y hora lími
     await rodarPublicaciones(w.repo, w.fx, T("13:05"));
     expect(w.corridas[0]?.state).toBe("skipped");
     expect(w.enviados).toHaveLength(0);
+  });
+});
+
+describe("tres intentos, sin repetidos y siempre con un final (doc de producto 13)", () => {
+  const auto = () => mundo(destino({ slots: [slot({ approval_mode: "auto" })] }));
+  const minutos = async (w: ReturnType<typeof mundo>, desde: number, hasta: number) => {
+    for (let m = desde; m <= hasta; m++) await w.pasada(`13:${String(m).padStart(2, "0")}`);
+  };
+
+  it("el corte del 14/12 19:30: falla el primero, sale en el segundo a los 3 minutos, una sola vez", async () => {
+    const w = auto();
+    w.falla("fallo");
+    await w.pasada("12:30");
+    await minutos(w, 0, 2);
+    expect(w.intentos).toHaveLength(1);
+    await minutos(w, 3, 25);
+    expect(w.intentos).toHaveLength(2);
+    expect(w.enviados).toHaveLength(1);
+    expect(w.corridas[0]?.state).toBe("sent");
+    expect(w.fallas).toHaveLength(0);
+  });
+
+  it("falla siempre: tres intentos (0, 3 y 10 minutos), se corta y avisa una sola vez", async () => {
+    const w = auto();
+    w.falla("fallo", "fallo", "fallo", "salio");
+    await w.pasada("12:30");
+    await minutos(w, 0, 29);
+    expect(w.intentos.map((i) => i.cuando.getUTCMinutes())).toEqual([0, 3, 10]);
+    expect(w.enviados).toHaveLength(0);
+    expect(w.corridas[0]?.state).toBe("failed");
+    expect(w.motivo("run-1")).toBe("tres_intentos");
+    expect(w.fallas).toHaveLength(1);
+    expect(w.fallas[0]!.texto).toContain("salió en 0 de 1 grupo");
+  });
+
+  it("sin respuesta de WhatsApp no se repite: queda sin confirmar", async () => {
+    const w = auto();
+    w.falla("incierto");
+    await w.pasada("12:30");
+    await minutos(w, 0, 15);
+    expect(w.intentos).toHaveLength(1);
+    expect(w.motivo("run-1")).toBe("sin_confirmar");
+  });
+
+  it("contestó error pero el mensaje apareció en el grupo: es «salió» y no se repite", async () => {
+    const w = auto();
+    w.falla("fallo");
+    await w.pasada("12:30");
+    await w.pasada("13:00");
+    w.intentos.push({ clave: "run-1", messageId: "copia", cuando: T("13:00"), resultado: "salio", detalle: null });
+    await minutos(w, 1, 12);
+    expect(w.enviados).toHaveLength(0);
+    expect(w.intentos).toHaveLength(2);
+    expect(w.corridas[0]?.state).toBe("sent");
+  });
+
+  it("desconectado 15 minutos: no gasta intentos y al volver sale uno solo", async () => {
+    const w = auto();
+    await w.pasada("12:30");
+    w.ritmo(false);
+    await minutos(w, 0, 15);
+    expect(w.intentos).toHaveLength(0);
+    w.ritmo(true);
+    await minutos(w, 16, 25);
+    expect(w.enviados).toHaveLength(1);
+  });
+
+  it("desconectado más de 30 minutos: no sale tarde y avisa una vez", async () => {
+    const w = auto();
+    await w.pasada("12:30");
+    w.ritmo(false);
+    await minutos(w, 0, 31);
+    w.ritmo(true);
+    await minutos(w, 32, 40);
+    expect(w.enviados).toHaveLength(0);
+    expect(w.corridas[0]?.state).toBe("expired");
+    expect(w.fallas).toHaveLength(1);
+  });
+
+  it("reinicio en medio del envío: no queda trabada ni se repite", async () => {
+    const w = auto();
+    await w.pasada("12:30");
+    await w.pasada("12:59");
+    w.corridas[0]!.state = "sending";
+    w.intentos.push({ clave: "run-1", messageId: "m", cuando: T("13:00"), resultado: "incierto", detalle: null });
+    await minutos(w, 1, 12);
+    expect(w.corridas[0]?.state).toBe("failed");
+    expect(w.motivo("run-1")).toBe("sin_confirmar");
+    expect(w.enviados).toHaveLength(0);
+  });
+
+  it("el OK del 14/12 18:59, 29 minutos tarde: sale en la misma pasada y el aviso dice «ahora»", async () => {
+    const w = mundo(destino());
+    await w.pasada("12:30");
+    w.respuestas.push("Ok");
+    await w.pasada("13:29");
+    expect(w.enviados).toHaveLength(1);
+    expect(w.avisos[0]!.texto).toContain("se publica ahora");
+  });
+
+  it("falta el OK: un solo recordatorio, desde 15 minutos antes", async () => {
+    const w = mundo(destino());
+    await w.pasada("12:30");
+    await w.pasada("12:40");
+    expect(w.recordatorios).toHaveLength(0);
+    await w.pasada("12:46");
+    await w.pasada("12:50");
+    expect(w.recordatorios).toHaveLength(1);
+  });
+
+  it("la vista previa que falla también tiene tres intentos y después se corta", async () => {
+    const w = mundo(destino());
+    let n = 0;
+    w.fx.enviarVistaPrevia = async (_d, _c, _co, _r, _s, _n, lote) => {
+      n++;
+      w.intentos.push({ clave: lote, messageId: `p${n}`, cuando: new Date(T("12:20").getTime() + [0, 3, 10][n - 1]! * 60_000), resultado: "fallo", detalle: null });
+      throw new Error("caído");
+    };
+    for (let m = 20; m <= 45; m++) await w.pasada(`12:${m}`);
+    expect(n).toBe(3);
+    expect(w.motivo("run-1")).toBe("vista_previa_no_enviada");
+  });
+
+  it("solo el rechazo explícito se puede repetir", () => {
+    const m = (o: object) => clasificarMensaje({ status: "failed", external_id: null, error_code: "waha_error", error_message: null, ...o });
+    expect(m({ error_message: "waha_500" })).toBe("fallo");
+    expect(m({ error_message: "waha_timeout: el WAHA no respondió" })).toBe("incierto");
+    expect(m({ error_message: "fetch failed" })).toBe("incierto");
+    expect(m({ status: "sent", external_id: "3EB0" })).toBe("salio");
   });
 });

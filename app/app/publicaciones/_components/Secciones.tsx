@@ -11,6 +11,7 @@ export function Secciones() {
   const ruta = usePathname() ?? "";
   const secciones = [
     { href: "/app/publicaciones", texto: t("Hoje"), exacta: true },
+    { href: "/app/publicaciones/resultados", texto: t("Resultados dos envios") },
     { href: "/app/publicaciones/marcas", texto: t("Marcas") },
     { href: "/app/publicaciones/campanas", texto: t("Campanhas") },
     { href: "/app/publicaciones/grupos", texto: t("Grupos") },

@@ -51,6 +51,8 @@ const NAV_ALLOWLIST: Record<string, string> = {
   "/app/proposals/novo":
     "sub-fluxo de criação de proposta, alcançado pelo botão 'Nova proposta' em /app/proposals",  "/app/publicaciones/marcas":
     "seção do módulo Publicações (doc de produto 12 do Holospace): a porta é /app/publicaciones, que está no NAV_CATALOG com a capacidade do módulo, e a barra de seções do layout leva a ela. Uma porta por seção no menu lateral repetiria o módulo seis vezes",
+  "/app/publicaciones/resultados":
+    "seção do módulo Publicações (doc de produto 13 do Holospace): a porta é /app/publicaciones, que está no NAV_CATALOG com a capacidade do módulo, e a barra de seções do layout leva a ela",
   "/app/publicaciones/campanas":
     "seção do módulo Publicações (doc de produto 12 do Holospace): a porta é /app/publicaciones, que está no NAV_CATALOG com a capacidade do módulo, e a barra de seções do layout leva a ela. Uma porta por seção no menu lateral repetiria o módulo seis vezes",
   "/app/publicaciones/grupos":

@@ -4,6 +4,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { clasificarMensaje, type FilaDeMensaje, type Intento } from "./intentos";
 import type { CorridaFila, DestinoActivo, EstadoDeCorrida, Repo, SlotDeDestino } from "./ejecucion";
 
 const UNICO = "23505";
@@ -226,6 +227,63 @@ export function crearRepo(db: SupabaseClient): Repo {
       return ((data ?? []) as FilaDeCorrida[]).map(aCorrida);
     },
 
+    async intentos(d, c, que, lote) {
+      const { data, error } = await db
+        .from("messages")
+        .select("id, conversation_id, body, status, external_id, error_code, error_message, created_at")
+        .eq("organization_id", d.organizationId)
+        .eq("metadata->>source", que === "envio" ? "publicaciones" : "publicaciones_preview")
+        .eq(que === "envio" ? "metadata->>publication_run_id" : "metadata->>publication_lote", lote)
+        .gte("created_at", new Date(c.scheduledFor.getTime() - 24 * 3600_000).toISOString())
+        .order("created_at");
+      revisar(error, "intentos");
+      const filas = (data ?? []) as Array<FilaDeMensaje & { id: string; conversation_id: string; body: string | null; created_at: string }>;
+      const out: Intento[] = filas.map((m) => ({ messageId: m.id, cuando: new Date(m.created_at), resultado: clasificarMensaje(m), detalle: m.error_message ?? m.error_code }));
+      if (out.length === 0 || out.some((i) => i.resultado === "salio")) return out;
+      // WhatsApp pudo mandarlo igual y contestar con error: la copia que devuelve del grupo lo delata.
+      const { data: copias, error: e2 } = await db
+        .from("messages")
+        .select("id, body, created_at")
+        .eq("organization_id", d.organizationId)
+        .eq("conversation_id", filas[0]!.conversation_id)
+        .eq("direction", "outbound")
+        .eq("sent_via", "external_device")
+        .gte("created_at", new Date(out[0]!.cuando.getTime() - 5_000).toISOString());
+      revisar(e2, "copias");
+      const textos = new Set(filas.map((f) => (f.body ?? "").trim()).filter((x) => x.length > 0));
+      const copia = ((copias ?? []) as Array<{ id: string; body: string | null; created_at: string }>).find((m) => textos.has((m.body ?? "").trim()));
+      if (copia) out.push({ messageId: copia.id, cuando: new Date(copia.created_at), resultado: "salio", detalle: null });
+      return out;
+    },
+
+    async corridasTrabadas(organizationId, antes) {
+      const { data, error } = await db.from("publication_runs").select(COLUMNAS_CORRIDA).eq("organization_id", organizationId).eq("state", "sending").lt("updated_at", antes.toISOString());
+      revisar(error, "corridas_trabadas");
+      return ((data ?? []) as FilaDeCorrida[]).map(aCorrida);
+    },
+
+    async corridasConFinal(organizationId, desdeFecha) {
+      const { data, error } = await db.from("publication_runs").select("campaign_slot_id, destination_id, local_date, scheduled_for, state, state_reason, updated_at").eq("organization_id", organizationId).gte("local_date", desdeFecha);
+      revisar(error, "corridas_con_final");
+      return ((data ?? []) as Array<{ campaign_slot_id: string | null; destination_id: string; local_date: string; scheduled_for: string; state: EstadoDeCorrida; state_reason: string | null; updated_at: string }>).map((f) => ({
+        slotId: f.campaign_slot_id, destinationId: f.destination_id, localDate: f.local_date, scheduledFor: new Date(f.scheduled_for), state: f.state, motivo: f.state_reason, actualizada: new Date(f.updated_at),
+      }));
+    },
+
+    async avisosDeFalla(organizationId, desde) {
+      const { data, error } = await db.from("messages").select("status, external_id, error_code, error_message, metadata").eq("organization_id", organizationId).eq("metadata->>source", "publicaciones_fallas").gte("created_at", desde.toISOString());
+      revisar(error, "avisos_de_falla");
+      const out = new Map<string, { avisado: boolean; fallidos: number }>();
+      for (const m of (data ?? []) as Array<FilaDeMensaje & { metadata: { lotes?: string[] } | null }>) {
+        const fallo = clasificarMensaje(m) === "fallo";
+        for (const l of m.metadata?.lotes ?? []) {
+          const x = out.get(l) ?? { avisado: false, fallidos: 0 };
+          out.set(l, { avisado: x.avisado || !fallo, fallidos: x.fallidos + (fallo ? 1 : 0) });
+        }
+      }
+      return out;
+    },
+
     async vistaPreviaDeHermana({ slotId, localDate, lista, exceptoCorridaId, channelSessionId }) {
       const { data, error } = await db
         .from("publication_runs")
@@ -269,16 +327,19 @@ export function crearRepo(db: SupabaseClient): Repo {
 
     async manualesHoy(destino, desde) {
       if (!destino.group.conversationId) return 0;
-      const { count, error } = await db
+      const { data, error } = await db
         .from("messages")
-        .select("id", { count: "exact", head: true })
+        .select("body, metadata")
         .eq("organization_id", destino.organizationId)
         .eq("conversation_id", destino.group.conversationId)
         .eq("direction", "outbound")
-        .gte("created_at", desde.toISOString())
-        .or("metadata->>source.is.null,metadata->>source.neq.publicaciones");
+        .gte("created_at", desde.toISOString());
       revisar(error, "manuales_hoy");
-      return count ?? 0;
+      const filas = (data ?? []) as Array<{ body: string | null; metadata: { source?: string } | null }>;
+      const esNuestra = (m: (typeof filas)[number]) => m.metadata?.source === "publicaciones";
+      // WhatsApp devuelve una copia de cada publicación: no es un mensaje a mano y no gasta el máximo del día.
+      const textos = new Set(filas.filter(esNuestra).map((m) => (m.body ?? "").trim()).filter((x) => x.length > 0));
+      return filas.filter((m) => !esNuestra(m) && !textos.has((m.body ?? "").trim())).length;
     },
 
     async respuestasA(conversationId, previewMessageId, desde) {

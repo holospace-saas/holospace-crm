@@ -18,11 +18,18 @@ import { interpretarRespuesta } from "./aprobacion";
 import { corridasDoDia, fechaLocalDe, fechaLocalComoTexto, inicioDoPreparo, instanteDoSlot, minutosDoDia, minutosLocales, type SlotDaGrade } from "./calendario";
 import { armarTexto, conteudoDePublicacaoSchema, type ConteudoDePublicacao } from "./contenido";
 import { FuenteError, type ResolucionDeCelda } from "./fuente";
+import { INTENTOS_MAX, siguienteIntento, type Intento, type ResultadoDeIntento } from "./intentos";
 import { decidirEnvio, marcaEnPausa, quedoEnLaPausa, type PausaDeMarca } from "./reglas";
 
 // Una sola fuente para el motor y la pantalla (Hoy muestra cuándo llega la vista previa y cuándo vence).
 import { MINUTOS_DE_PREPARO, TOLERANCIA_MIN } from "./plan";
 export { MINUTOS_DE_PREPARO, TOLERANCIA_MIN };
+/** Un solo recordatorio si falta el OK, esta cantidad de minutos antes de la hora. */
+export const RECORDATORIO_MIN = 15;
+/** Una corrida «enviando» más vieja que esto quedó colgada (reinicio en medio del envío). */
+const TRABADA_MIN = 5;
+/** Lo que falló hace más que esto ya no se avisa por WhatsApp: queda en Resultados. */
+const AVISO_DE_FALLA_MIN = 90;
 export const VENTANA_HORARIA = { desde: 7, ate: 22 } as const;
 
 export interface SlotDeDestino extends SlotDaGrade {
@@ -88,6 +95,16 @@ export interface CorridaFila {
   previewMessageId: string | null;
 }
 
+export interface CorridaConFinal {
+  slotId: string | null;
+  destinationId: string;
+  localDate: string;
+  scheduledFor: Date;
+  state: EstadoDeCorrida;
+  motivo: string | null;
+  actualizada: Date;
+}
+
 export interface Repo {
   orgsConFuncion(): Promise<string[]>;
   destinos(organizationId: string): Promise<DestinoActivo[]>;
@@ -101,6 +118,14 @@ export interface Repo {
   vistaPreviaDeHermana(c: { slotId: string; localDate: string; lista: string | null; exceptoCorridaId: string; channelSessionId: string }): Promise<string | null>;
   /** Compare-and-set: cambia solo si el estado actual está en `desde`. */
   cambiarEstado(id: string, desde: readonly EstadoDeCorrida[], parche: Partial<{ state: EstadoDeCorrida; state_reason: string | null; content: unknown; preview_message_id: string | null; approval_message_id: string | null; approved_at: Date | null; sent_message_id: string | null; sent_at: Date | null }>): Promise<boolean>;
+  /** Los intentos anteriores, en orden. Las vistas previas se cuentan por horario (las comparten los grupos); los envíos, por corrida. */
+  intentos(d: DestinoActivo, c: CorridaFila, que: "vista_previa" | "envio", lote: string): Promise<Intento[]>;
+  /** Corridas que quedaron en «enviando» desde antes de `antes`. */
+  corridasTrabadas(organizationId: string, antes: Date): Promise<CorridaFila[]>;
+  /** Las corridas desde esa fecha local, con su final, para avisar lo que no salió. */
+  corridasConFinal(organizationId: string, desdeFecha: string): Promise<CorridaConFinal[]>;
+  /** Por lote (horario y fecha): si ya se avisó y cuántas veces falló el aviso. */
+  avisosDeFalla(organizationId: string, desde: Date): Promise<Map<string, { avisado: boolean; fallidos: number }>>;
   enviadasHoy(destinationId: string, localDate: string): Promise<number>;
   /** Mensajes que la propia persona mandó a mano al grupo desde la medianoche local. */
   manualesHoy(destino: DestinoActivo, desde: Date): Promise<number>;
@@ -112,8 +137,8 @@ export interface Efectos {
   resolver(destino: DestinoActivo, slot: SlotDeDestino): Promise<ResolucionDeCelda>;
   /** Baja la pieza y la sube al Storage de la conversación del grupo (y la del aprobador, para la vista previa). */
   guardarPieza(destino: DestinoActivo, runId: string, resolucion: ResolucionDeCelda, conversacionDeAprobacion: string | null): Promise<{ archivo: ConteudoDePublicacao["arquivos"][number]; rutaVistaPrevia: string } | null>;
-  enviarVistaPrevia(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao, rutaVistaPrevia: string | null, slot: SlotDeDestino): Promise<string>;
-  enviarAlGrupo(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao): Promise<{ messageId: string; fallo: boolean }>;
+  enviarVistaPrevia(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao, rutaVistaPrevia: string | null, slot: SlotDeDestino, numero: number, lote: string): Promise<string>;
+  enviarAlGrupo(destino: DestinoActivo, corrida: CorridaFila, contenido: ConteudoDePublicacao, numero: number): Promise<{ messageId: string; resultado: ResultadoDeIntento }>;
   /** Pide permiso al motor de ritmo del número; si lo da, queda registrado como envío. */
   ritmo(destino: DestinoActivo, now: Date): Promise<boolean>;
   /**
@@ -122,6 +147,10 @@ export interface Efectos {
    * con la misma respuesta no repiten el aviso.
    */
   avisarDecision(destino: DestinoActivo, slot: SlotDeDestino, corrida: CorridaFila, decision: "aprobar" | "rechazar", texto: string): Promise<void>;
+  /** Un solo recordatorio por vista previa. */
+  recordar(destino: DestinoActivo, slot: SlotDeDestino, corrida: CorridaFila, texto: string): Promise<void>;
+  /** Un solo mensaje con todo lo que no salió. Con el número desconectado no manda nada: se vuelve a ver en la pasada siguiente. */
+  avisarFallas(destino: DestinoActivo, slot: SlotDeDestino, lotes: readonly string[], texto: string, numero: number): Promise<void>;
 }
 
 export interface Resultado {
@@ -173,6 +202,18 @@ async function preparar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFil
   if (slot.approval_mode === "manual" && !convAprobacion) return fallar(slot.grupo_aprobacion ? "grupo_de_aprobacion_no_disponible" : "sin_aprobador");
   if (!dentro(now, c)) return fallar("fuera_de_tiempo");
 
+  const lote = loteDeVistaPrevia(d, slot, c.localDate);
+  let numero = 1;
+  if (slot.approval_mode === "manual") {
+    const sig = siguienteIntento(await repo.intentos(d, c, "vista_previa", lote), now);
+    if (sig.tipo === "cortar") return fallar("vista_previa_no_enviada");
+    if (sig.tipo === "esperar") {
+      r.esperando++;
+      return;
+    }
+    if (sig.tipo === "enviar") numero = sig.numero;
+  }
+
   let resolucion: ResolucionDeCelda;
   try {
     resolucion = await fx.resolver(d, slot);
@@ -212,12 +253,16 @@ async function preparar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFil
     // Una sola vista previa por variante: si otro grupo de la campaña ya la mandó, esta corrida
     // espera la misma respuesta y no molesta de nuevo a quien aprueba.
     const hermana = await repo.vistaPreviaDeHermana({ slotId: slot.id, localDate: c.localDate, lista: resolucion.origen.lista, exceptoCorridaId: c.id, channelSessionId: d.channelSessionId });
-    const previewId = hermana ?? (await fx.enviarVistaPrevia(d, c, valido.data, rutaVistaPrevia, slot));
+    const previewId = hermana ?? (await fx.enviarVistaPrevia(d, c, valido.data, rutaVistaPrevia, slot, numero, lote));
     if (await repo.cambiarEstado(c.id, ["preparing"], { state: "awaiting_approval", content: valido.data, preview_message_id: previewId })) r.preparadas++;
   } catch {
-    return fallar("vista_previa_no_enviada");
+    // Sigue «preparando»: la pasada siguiente mira los intentos y decide si repite, espera o corta.
+    r.esperando++;
   }
 }
+
+/** Las vistas previas se cuentan por horario, fecha, lista y número: los grupos de la campaña comparten una. */
+const loteDeVistaPrevia = (d: DestinoActivo, slot: SlotDeDestino, localDate: string) => `${slot.id}:${localDate}:${slot.list_ref ?? "-"}:${d.channelSessionId}`;
 
 /**
  * Los grupos que salen con ESTA vista previa: los de la campaña en el mismo horario y, en listas
@@ -238,21 +283,22 @@ export function gruposDeLaVistaPrevia(destinos: readonly DestinoActivo[], slot: 
 }
 
 /** El aviso que se responde en la conversación de aprobación cuando llega el OK o el NO. */
-export function textoDelAviso(decision: "aprobar" | "rechazar", campana: string, grupos: ReadonlyArray<{ nombre: string; hora: Date }>, timezone: string): string {
+export function textoDelAviso(decision: "aprobar" | "rechazar", campana: string, grupos: ReadonlyArray<{ nombre: string; hora: Date }>, timezone: string, now?: Date): string {
   const hora = (h: Date) => new Intl.DateTimeFormat("es-AR", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(h);
   if (decision === "rechazar") {
     if (grupos.length === 1) return `❌ Rechazada: «${campana}» no se publica hoy a las ${hora(grupos[0]!.hora)} en el grupo ${grupos[0]!.nombre}.`;
     return `❌ Rechazada: «${campana}» no se publica hoy en ninguno de sus ${grupos.length} grupos.`;
   }
+  if (now && grupos.some((g) => g.hora.getTime() <= now.getTime())) return `✅ Aprobada: «${campana}» se publica ahora${grupos.length === 1 ? ` en el grupo ${grupos[0]!.nombre}` : ` en ${grupos.length} grupos, uno después del otro`}.`;
   if (grupos.length === 1) return `✅ Aprobada: «${campana}» se publica hoy a las ${hora(grupos[0]!.hora)} en el grupo ${grupos[0]!.nombre}.`;
   return [`✅ Aprobada: «${campana}» se publica hoy en ${grupos.length} grupos:`, ...grupos.map((g) => `• ${g.nombre}, ${hora(g.hora)}`)].join("\n");
 }
 
-async function avisar(fx: Efectos, destinos: readonly DestinoActivo[], d: DestinoActivo, slot: SlotDeDestino, c: CorridaFila, decision: "aprobar" | "rechazar"): Promise<void> {
+async function avisar(fx: Efectos, destinos: readonly DestinoActivo[], d: DestinoActivo, slot: SlotDeDestino, c: CorridaFila, decision: "aprobar" | "rechazar", now: Date): Promise<void> {
   const grupos = gruposDeLaVistaPrevia(destinos, slot, c);
   if (grupos.length === 0) grupos.push({ nombre: d.name, hora: c.scheduledFor });
   try {
-    await fx.avisarDecision(d, slot, c, decision, textoDelAviso(decision, slot.campaign_name, grupos, d.timezone));
+    await fx.avisarDecision(d, slot, c, decision, textoDelAviso(decision, slot.campaign_name, grupos, d.timezone, now));
     logger.info("publicaciones.aviso_de_decision", { corrida_id: c.id, decision, grupos: grupos.length });
   } catch (e) {
     // El aviso es informativo: si no sale, la decisión ya quedó tomada y la publicación sigue igual.
@@ -285,22 +331,42 @@ async function leerRespuesta(repo: Repo, fx: Efectos, destinos: readonly Destino
       if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "approved", approved_at: now })) {
         r.aprobadas++;
         logger.info("publicaciones.aprobada", { corrida_id: c.id, hora: c.scheduledFor.toISOString() });
-        if (slot) await avisar(fx, destinos, d, slot, c, "aprobar");
+        if (slot) await avisar(fx, destinos, d, slot, c, "aprobar", now);
+        // Si el OK llegó sobre la hora, sale en esta misma pasada: esperar un minuto podía vencerla.
+        await enviar(repo, fx, d, { ...c, state: "approved" }, now, r);
       }
       return;
     }
     if (v === "rechazar") {
       if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "rejected", state_reason: "rechazada_por_el_aprobador" })) {
         r.rechazadas++;
-        if (slot) await avisar(fx, destinos, d, slot, c, "rechazar");
+        if (slot) await avisar(fx, destinos, d, slot, c, "rechazar", now);
       }
       return;
+    }
+  }
+  const falta = c.scheduledFor.getTime() - now.getTime();
+  if (slot && falta > 0 && falta <= RECORDATORIO_MIN * 60_000) {
+    const hora = (h: number) => new Intl.DateTimeFormat("es-AR", { timeZone: d.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(h));
+    try {
+      await fx.recordar(d, slot, c, `⏰ Falta tu OK: «${slot.campaign_name}» sale a las ${hora(c.scheduledFor.getTime())}. Si nadie aprueba hasta las ${hora(c.scheduledFor.getTime() + TOLERANCIA_MIN * 60_000)}, no se publica.`);
+    } catch (e) {
+      logger.warn("publicaciones.recordatorio_fallido", { corrida_id: c.id, error: e instanceof Error ? e.message : String(e) });
     }
   }
   r.esperando++;
 }
 
 async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<void> {
+  const sig = siguienteIntento(await repo.intentos(d, c, "envio", c.id), now);
+  if (sig.tipo === "salio") {
+    if (await repo.cambiarEstado(c.id, ["approved"], { state: "sent", state_reason: null, sent_message_id: sig.intento.messageId, sent_at: sig.intento.cuando })) r.enviadas++;
+    return;
+  }
+  if (sig.tipo === "cortar") {
+    if (await repo.cambiarEstado(c.id, ["approved"], { state: "failed", state_reason: sig.motivo })) r.falladasAlEnviar++;
+    return;
+  }
   const hoy = fechaLocalDe(now, d.timezone);
   const inicioDelDia = instanteDoSlot(hoy, "00:00", d.timezone) ?? now;
   const decision = decidirEnvio({
@@ -315,7 +381,12 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
     toleranciaMin: TOLERANCIA_MIN,
   });
   if (!decision.enviar) {
-    if (decision.terminal) {
+    if (sig.tipo === "esperar" && decision.motivo === "corrida_vencida") {
+      // Se acabó el margen comprobando o esperando el próximo intento: sigue hasta tener un final claro.
+      if (await repo.cambiarEstado(c.id, ["approved"], { state: "failed", state_reason: "envio_rechazado" })) r.falladasAlEnviar++;
+    } else if (decision.terminal && sig.tipo === "enviar" && sig.numero > 1) {
+      if (await repo.cambiarEstado(c.id, ["approved"], { state: "failed", state_reason: "envio_rechazado" })) r.falladasAlEnviar++;
+    } else if (decision.terminal) {
       const estado: EstadoDeCorrida = decision.motivo === "corrida_vencida" ? "expired" : "skipped";
       if (await repo.cambiarEstado(c.id, ["approved"], { state: estado, state_reason: decision.motivo })) r.vencidas++;
     } else r.esperando++;
@@ -327,6 +398,11 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
     r.falladasAlEnviar++;
     return;
   }
+  if (sig.tipo === "esperar") {
+    r.esperando++;
+    return;
+  }
+  // Con el número desconectado `ritmo` no da permiso: se espera sin gastar un intento.
   if (!(await fx.ritmo(d, now))) {
     r.esperando++;
     return;
@@ -334,19 +410,84 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
   // Reservar la corrida ANTES de enviar: si otra pasada la tomó, esta no envía.
   if (!(await repo.cambiarEstado(c.id, ["approved"], { state: "sending" }))) return;
   try {
-    const res = await fx.enviarAlGrupo(d, c, contenido.data);
-    if (res.fallo) {
-      await repo.cambiarEstado(c.id, ["sending"], { state: "failed", state_reason: "envio_rechazado", sent_message_id: res.messageId });
-      r.falladasAlEnviar++;
-    } else {
-      await repo.cambiarEstado(c.id, ["sending"], { state: "sent", sent_message_id: res.messageId, sent_at: now });
+    const res = await fx.enviarAlGrupo(d, c, contenido.data, sig.numero);
+    if (res.resultado === "salio") {
+      await repo.cambiarEstado(c.id, ["sending"], { state: "sent", state_reason: null, sent_message_id: res.messageId, sent_at: now });
       r.enviadas++;
+      return;
     }
-  } catch {
-    // No se reintenta solo: un envío que pudo haber salido y se repite es peor que uno que no sale.
+    logger.warn("publicaciones.intento_sin_exito", { corrida_id: c.id, intento: sig.numero, resultado: res.resultado });
+    if (res.resultado === "fallo" && sig.numero >= INTENTOS_MAX) {
+      await repo.cambiarEstado(c.id, ["sending"], { state: "failed", state_reason: "tres_intentos", sent_message_id: res.messageId });
+      r.falladasAlEnviar++;
+      return;
+    }
+    // Vuelve a «aprobada»: la pasada que corresponda reintenta, o comprueba si igual salió.
+    await repo.cambiarEstado(c.id, ["sending"], { state: "approved", state_reason: res.resultado === "fallo" ? "reintentando" : "comprobando" });
+    r.esperando++;
+  } catch (e) {
+    // El envío ni llegó a registrarse (organización suspendida, grupo sin conversación): reintentar no lo arregla.
+    logger.error("publicaciones.envio_no_iniciado", { corrida_id: c.id, error: e instanceof Error ? e.message : String(e) });
     await repo.cambiarEstado(c.id, ["sending"], { state: "failed", state_reason: "error_al_enviar" });
     r.falladasAlEnviar++;
   }
+}
+
+const ABIERTOS: readonly EstadoDeCorrida[] = ["preparing", "awaiting_approval", "approved", "sending"];
+const MOTIVO_CORTO: Record<string, string> = {
+  sin_aprobacion_a_tiempo: "nadie aprobó a tiempo",
+  tres_intentos: "WhatsApp falló en los 3 intentos",
+  envio_rechazado: "WhatsApp falló y se pasó la hora",
+  sin_confirmar: "WhatsApp no contestó: mirá el grupo, puede haber salido",
+  corrida_vencida: "WhatsApp estuvo desconectado u ocupado y se pasó la hora",
+  vista_previa_no_enviada: "no se pudo mandar la vista previa",
+  tope_diario: "el grupo ya tenía el máximo del día",
+  fora_do_horario_do_grupo: "pasó la hora límite del grupo",
+};
+
+/** Los lotes (horario y fecha) que terminaron con algo sin salir y hay que avisar ahora. */
+export function lotesConFalla(corridas: readonly CorridaConFinal[], now: Date): Map<string, CorridaConFinal[]> {
+  const lotes = new Map<string, CorridaConFinal[]>();
+  for (const c of corridas) if (c.slotId) lotes.set(`${c.slotId}:${c.localDate}`, [...(lotes.get(`${c.slotId}:${c.localDate}`) ?? []), c]);
+  for (const [k, cs] of lotes) {
+    const fallas = cs.filter((c) => ["failed", "expired", "skipped"].includes(c.state) && c.motivo !== "marca_en_pausa");
+    const reciente = cs.some((c) => now.getTime() - c.actualizada.getTime() <= AVISO_DE_FALLA_MIN * 60_000);
+    if (fallas.length === 0 || !reciente || cs.some((c) => ABIERTOS.includes(c.state))) lotes.delete(k);
+  }
+  return lotes;
+}
+
+/** Un solo mensaje por conversación de aprobación, aunque fallen los 9 grupos o dos campañas. */
+async function avisarLoQueNoSalio(repo: Repo, fx: Efectos, organizationId: string, destinos: readonly DestinoActivo[], now: Date): Promise<void> {
+  const ayer = new Date(now.getTime() - 24 * 3600_000);
+  const zona = destinos[0]?.timezone;
+  if (!zona) return;
+  const lotes = lotesConFalla(await repo.corridasConFinal(organizationId, fechaLocalComoTexto(fechaLocalDe(ayer, zona))), now);
+  if (lotes.size === 0) return;
+  const previos = await repo.avisosDeFalla(organizationId, ayer);
+  const porChat = new Map<string, { d: DestinoActivo; slot: SlotDeDestino; claves: string[]; partes: string[]; fallidos: number }>();
+  for (const [clave, cs] of lotes) {
+    const antes = previos.get(clave);
+    if (antes?.avisado || (antes?.fallidos ?? 0) >= INTENTOS_MAX) continue;
+    const d = destinos.find((x) => x.id === cs[0]!.destinationId);
+    const slot = d?.slots.find((x) => x.id === cs[0]!.slotId);
+    const conv = d && slot ? conversacionDeAprobacion(d, slot) : null;
+    if (!d || !slot || !conv) continue;
+    const hora = new Intl.DateTimeFormat("es-AR", { timeZone: d.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(Math.min(...cs.map((c) => c.scheduledFor.getTime()))));
+    const salieron = cs.filter((c) => c.state === "sent").length;
+    const porMotivo = new Map<string, string[]>();
+    for (const c of cs) if (["failed", "expired", "skipped"].includes(c.state)) {
+      const m = MOTIVO_CORTO[c.motivo ?? ""] ?? "no se pudo preparar";
+      porMotivo.set(m, [...(porMotivo.get(m) ?? []), destinos.find((x) => x.id === c.destinationId)?.name ?? "un grupo"]);
+    }
+    const parte = [`«${slot.campaign_name}» de las ${hora}: salió en ${salieron} de ${cs.length} ${cs.length === 1 ? "grupo" : "grupos"}.`, ...[...porMotivo].map(([m, gs]) => `• ${gs.join(", ")}: ${m}`)].join("\n");
+    const x = porChat.get(conv) ?? { d, slot, claves: [], partes: [], fallidos: 0 };
+    x.claves.push(clave);
+    x.partes.push(parte);
+    x.fallidos = Math.max(x.fallidos, antes?.fallidos ?? 0);
+    porChat.set(conv, x);
+  }
+  for (const x of porChat.values()) await fx.avisarFallas(x.d, x.slot, x.claves, `⚠️ No salió todo\n\n${x.partes.join("\n\n")}\n\nEl detalle está en Publicaciones › Resultados.`, x.fallidos + 1);
 }
 
 /**
@@ -373,6 +514,8 @@ export async function rodarPublicaciones(repo: Repo, fx: Efectos, now: Date): Pr
     const destinos = await repo.destinos(orgId);
     for (const d of destinos) await crearLasDelDia(repo, d, now, r);
     const porId = new Map(destinos.map((d) => [d.id, d]));
+    // Un reinicio en medio de un envío: vuelve a «aprobada» y los intentos dicen si salió o no.
+    for (const c of await repo.corridasTrabadas(orgId, new Date(now.getTime() - TRABADA_MIN * 60_000))) await repo.cambiarEstado(c.id, ["sending"], { state: "approved", state_reason: "comprobando" });
     const abiertas = (await repo.corridasAbiertas(orgId)).sort((a, b) => a.scheduledFor.getTime() - b.scheduledFor.getTime());
     for (const c of abiertas) {
       const d = porId.get(c.destinationId);
@@ -381,6 +524,11 @@ export async function rodarPublicaciones(repo: Repo, fx: Efectos, now: Date): Pr
       if (c.state === "preparing") await preparar(repo, fx, d, c, now, r);
       else if (c.state === "awaiting_approval") await leerRespuesta(repo, fx, destinos, d, c, now, r);
       else if (c.state === "approved") await enviar(repo, fx, d, c, now, r);
+    }
+    try {
+      await avisarLoQueNoSalio(repo, fx, orgId, destinos, now);
+    } catch (e) {
+      logger.warn("publicaciones.aviso_de_falla_fallido", { organization_id: orgId, error: e instanceof Error ? e.message : String(e) });
     }
   }
   return r;
