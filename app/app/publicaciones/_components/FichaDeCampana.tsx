@@ -101,16 +101,35 @@ const VACIO: Borrador = {
   lista: "",
 };
 
-function textoDelControl(t: Traductor, c: Control): { tono: "ok" | "espera" | "neutro"; texto: string } {
+function textoDelControl(t: Traductor, c: Control): { tono: "ok" | "espera" | "neutro" | "error"; texto: string } {
   switch (c.tipo) {
+    case "horario_ocupado": {
+      // «Campaña» Mar, Jue, Sáb 19:30 — una vez por campaña y hora, no un renglón por día.
+      const porCampanaYHora = new Map<string, { campana: string; hora: string; dias: number[] }>();
+      for (const x of c.choques) {
+        const k = `${x.campana}|${x.hora}`;
+        const g = porCampanaYHora.get(k) ?? { campana: x.campana, hora: x.hora, dias: [] };
+        g.dias.push(x.dia);
+        porCampanaYHora.set(k, g);
+      }
+      const detalle = [...porCampanaYHora.values()].map((g) => `«${g.campana}» ${g.dias.map((d) => nombreDelDia(t, d)).join(", ")} ${g.hora}`).join("; ");
+      return { tono: "error", texto: `${t("Não dá para salvar: esses grupos já recebem outra campanha nesse horário.")} ${detalle}. ${t("Tire o horário daqui ou da outra campanha.")}` };
+    }
     case "ultimo_grupo":
       return { tono: "ok", texto: `${t("O último grupo recebe às")} ${c.hora}.` };
     case "despues_del_limite":
       return { tono: "espera", texto: `${c.grupo} ${t("receberia às")} ${c.hora}, ${t("depois do limite das")} ${c.limite}: ${t("nesse horário não recebe.")}` };
     case "supera_el_maximo":
-      return { tono: "espera", texto: `${c.grupo} ${t("receberia")} ${c.envios} ${t("envios na")} ${nombreDelDiaLargo(t, c.dia).toLowerCase()} ${t("somando todas as campanhas, e o máximo é")} ${c.maximo}: ${t("o que passar não sai.")}` };
+      return {
+        tono: "espera",
+        texto: `${t("Passam do máximo por dia, somando todas as campanhas (o que passar não sai):")} ${c.grupos
+          .map((g) => `${g.grupo} ${g.dias.map((d) => nombreDelDia(t, d)).join(", ")} (${g.envios} ${t("de")} ${g.maximo})`)
+          .join("; ")}.`,
+      };
     default:
-      return { tono: "neutro", texto: `${c.grupo} ${t("está pausado: não recebe até ser retomado em Grupos.")}` };
+      return c.grupos.length === 1
+        ? { tono: "neutro", texto: `${c.grupos[0]} ${t("está pausado: não recebe até ser retomado em Grupos.")}` }
+        : { tono: "neutro", texto: `${c.grupos.length} ${t("grupos pausados não recebem até serem retomados em Grupos:")} ${c.grupos.join(", ")}.` };
   }
 }
 
@@ -246,7 +265,7 @@ export function FichaDeCampana({ id, duplicarDe }: { id: string | null; duplicar
       const codigo = e instanceof Error ? e.message : "";
       toast.error(
         codigo === "horario_ocupado"
-          ? t("Um grupo já recebe outra campanha nesse dia e horário.")
+          ? t("Um horário choca com outra campanha nos mesmos grupos: veja o aviso em Quando.")
           : codigo === "campana_ja_existe"
             ? t("Já existe uma campanha com esse nome.")
             : t("A campanha tem algum erro. Revise nome, horários, grupos e listas."),
@@ -430,7 +449,7 @@ export function FichaDeCampana({ id, duplicarDe }: { id: string | null; duplicar
                       <td key={d} className="p-1 text-center">
                         <div className={`flex h-10 w-14 items-center justify-center rounded-md border ${on ? "border-foreground bg-foreground text-background" : "bg-background"}`}>
                           <button type="button" className="h-full flex-1" aria-pressed={on} aria-label={`${nombreDelDiaLargo(t, d)} ${f.hora}`} onClick={() => alternar(f.hora, d)}>
-                            {""}
+                            {on && !conProducto ? "✓" : ""}
                           </button>
                           {on && conProducto && (
                             <select
@@ -470,7 +489,7 @@ export function FichaDeCampana({ id, duplicarDe }: { id: string | null; duplicar
               const x = textoDelControl(t, c);
               return (
                 <div key={i} className="flex items-start gap-2 text-sm">
-                  <Etiqueta tono={x.tono}>{x.tono === "ok" ? t("Bem") : x.tono === "espera" ? t("Atenção") : t("Aviso")}</Etiqueta>
+                  <Etiqueta tono={x.tono}>{x.tono === "ok" ? t("Bem") : x.tono === "espera" ? t("Atenção") : x.tono === "error" ? t("Choque") : t("Aviso")}</Etiqueta>
                   <span>{x.texto}</span>
                 </div>
               );

@@ -114,8 +114,9 @@ export function resumenDeHorario(slots: readonly Horario[], nombreDelDia: (n: nu
 export type Control =
   | { tipo: "ultimo_grupo"; hora: string }
   | { tipo: "despues_del_limite"; grupo: string; hora: string; limite: string; dia: number }
-  | { tipo: "supera_el_maximo"; grupo: string; dia: number; envios: number; maximo: number }
-  | { tipo: "grupo_pausado"; grupo: string };
+  | { tipo: "supera_el_maximo"; grupos: Array<{ grupo: string; dias: number[]; envios: number; maximo: number }> }
+  | { tipo: "grupos_pausados"; grupos: string[] }
+  | { tipo: "horario_ocupado"; choques: Array<{ dia: number; hora: string; campana: string }> };
 
 /**
  * Lo que la persona tiene que saber antes de guardar, calculado como lo haría el motor:
@@ -129,12 +130,23 @@ export type Control =
 export function controlesDeCampana(
   campana: { id: string | null; slots: readonly Horario[]; stagger_minutes: number; targets: ReadonlyArray<{ destination_id: string }> },
   destinos: readonly DestinoDelPlan[],
-  otras: ReadonlyArray<Pick<CampanaDelPlan, "id" | "paused" | "slots" | "targets">>,
+  otras: ReadonlyArray<Pick<CampanaDelPlan, "id" | "name" | "paused" | "slots" | "targets">>,
 ): Control[] {
   const out: Control[] = [];
   const porId = new Map(destinos.map((d) => [d.id, d]));
   const orden = campana.targets.map((t) => porId.get(t.destination_id)).filter((d): d is DestinoDelPlan => !!d);
   if (campana.slots.length === 0 || orden.length === 0) return out;
+
+  // Mismo choque que rechaza el servidor al guardar (horario_ocupado): otra campaña, pausada o no,
+  // que comparte algún grupo y sale el mismo día a la misma hora. Dicho antes, con nombre.
+  const mios = new Set(campana.targets.map((t) => t.destination_id));
+  const choques: Array<{ dia: number; hora: string; campana: string }> = [];
+  for (const o of otras) {
+    if (o.id === campana.id || !o.targets.some((t) => mios.has(t.destination_id))) continue;
+    const suyos = new Set(o.slots.map((s) => `${s.weekday}|${hhmm(s.local_time)}`));
+    for (const s of campana.slots) if (suyos.has(`${s.weekday}|${hhmm(s.local_time)}`)) choques.push({ dia: s.weekday, hora: hhmm(s.local_time), campana: o.name });
+  }
+  if (choques.length > 0) out.push({ tipo: "horario_ocupado", choques: choques.sort((a, b) => a.dia - b.dia || a.hora.localeCompare(b.hora)) });
 
   const ultimaHora = Math.max(...campana.slots.map((s) => minutosDoDia(hhmm(s.local_time)) ?? 0));
   out.push({ tipo: "ultimo_grupo", hora: aHora(ultimaHora + (orden.length - 1) * campana.stagger_minutes) });
@@ -156,19 +168,26 @@ export function controlesDeCampana(
 
   // Envíos por grupo y día, sumando las otras campañas activas que alcanzan al mismo grupo.
   const activas = otras.filter((o) => o.id !== campana.id && !o.paused);
+  // Un solo renglón con todos los grupos que se pasan, y en qué días.
+  const excedidos: Array<{ grupo: string; dias: number[]; envios: number; maximo: number }> = [];
   for (const d of orden) {
-    const avisado = new Set<number>();
+    const dias: number[] = [];
+    let peor = 0;
     for (let dia = 1; dia <= 7; dia++) {
       let n = campana.slots.filter((s) => s.weekday === dia).length;
       for (const o of activas) if (o.targets.some((t) => t.destination_id === d.id)) n += o.slots.filter((s) => s.weekday === dia).length;
-      if (n > d.daily_cap && !avisado.has(d.daily_cap)) {
-        avisado.add(d.daily_cap);
-        out.push({ tipo: "supera_el_maximo", grupo: d.name, dia, envios: n, maximo: d.daily_cap });
+      if (n > d.daily_cap) {
+        dias.push(dia);
+        peor = Math.max(peor, n);
       }
     }
+    if (dias.length > 0) excedidos.push({ grupo: d.name, dias, envios: peor, maximo: d.daily_cap });
   }
+  if (excedidos.length > 0) out.push({ tipo: "supera_el_maximo", grupos: excedidos });
 
-  for (const d of orden) if (d.paused) out.push({ tipo: "grupo_pausado", grupo: d.name });
+  // Un solo renglón para todos los pausados: el estado de cada uno ya se ve en «Dónde».
+  const pausados = orden.filter((d) => d.paused).map((d) => d.name);
+  if (pausados.length > 0) out.push({ tipo: "grupos_pausados", grupos: pausados });
   return out;
 }
 
@@ -384,16 +403,16 @@ export function textoDelAvisoDeMarca(
   if (cambio === "reanudada") {
     const cabeza = `${marca} reanudada${quien ? ` por ${quien}` : ""}.`;
     if (restantes.length === 0) return `${cabeza} Hoy no le queda nada por salir.`;
-    return `${cabeza} Hoy salen ${lista(restantes)}, ${aGrupos}. Cada envío pide el OK acá 45 minutos antes.`;
+    return `${cabeza} Hoy ${restantes.length === 1 ? "sale" : "salen"} ${lista(restantes)}, ${aGrupos}. Cada envío pide el OK acá 45 minutos antes.`;
   }
   if (cambio === "frenada") {
     const cabeza = `${marca} frenada${quien ? ` por ${quien}` : ""}. No sale nada de ${marca} a ningún grupo hasta reanudarla en Publicaciones › Marcas.`;
     if (restantes.length === 0) return cabeza;
-    return `${cabeza} Hoy dejan de salir ${lista(restantes)}.`;
+    return `${cabeza} Hoy ${restantes.length === 1 ? "deja" : "dejan"} de salir ${lista(restantes)}.`;
   }
   const cabeza = `${marca} quedó frenada desde hoy 00:00 por la regla de los lunes. Reanudala en Publicaciones › Marcas cuando las listas de esta semana estén cargadas.`;
   if (restantes.length === 0) return cabeza;
-  return `${cabeza} Si la reanudás a tiempo, hoy salen ${lista(restantes)}.`;
+  return `${cabeza} Si la reanudás a tiempo, hoy ${restantes.length === 1 ? "sale" : "salen"} ${lista(restantes)}.`;
 }
 
 /** Lo que de una marca todavía puede salir hoy (para el aviso y la confirmación de reanudar). */

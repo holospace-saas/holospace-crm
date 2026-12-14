@@ -847,10 +847,9 @@ export async function listarHistorial(db: SupabaseClient, organizationId: string
   }
   for (const rs of lotes.values()) {
     const c = camp.get(slotACampana.get(rs[0]!.campaign_slot_id ?? "") ?? "");
-    const nombre = c?.name ?? "Campaña eliminada";
     const marcaId = c?.source_id ?? null;
     const hora = hhmmLocal([...rs].sort((a, b) => a.scheduled_for.localeCompare(b.scheduled_for))[0]!.scheduled_for);
-    const titulo = `${nombre} (${hora})`;
+    const titulo = c ? `${c.name} (${hora})` : `Publicación de las ${hora} (campaña ya reemplazada o eliminada)`;
     const previa = rs.map((r) => r.preview_message_id && cuandoPrevia.get(r.preview_message_id)).find((x): x is string => !!x);
     if (previa) out.push({ cuando: previa, marcaId, tipo: "vista_previa", que: `${titulo}: vista previa enviada para aprobar`, quien: null });
     const porWhatsApp = rs.find((r) => r.approved_at && r.approval_message_id);
@@ -889,14 +888,19 @@ export async function listarHistorial(db: SupabaseClient, organizationId: string
         break;
       case "publicaciones.campana_guardada": {
         const c = camp.get(id);
-        const nombre = c?.name ?? "Campaña eliminada";
-        if (m.creada === true) ev("campana", `${nombre} creada`, c?.source_id ?? null);
+        const nombre = c?.name ?? "Una campaña que ya no existe";
+        if (m.unida === true && Array.isArray(m.antes)) {
+          const antes = (m.antes as unknown[]).filter((x): x is string => typeof x === "string");
+          ev("campana", antes.length === 1 ? `${nombre}: antes se llamaba «${antes[0]}»` : `${nombre}: une ${antes.map((x) => `«${x}»`).join(", ")}`, c?.source_id ?? null);
+        }
+        else if (m.creada === true) ev("campana", `${nombre} creada`, c?.source_id ?? null);
         else if (Object.keys(m).length === 1 && "paused" in m) ev("campana", `${nombre} ${m.paused ? "pausada" : "reanudada"}`, c?.source_id ?? null);
         else ev("campana", `${nombre} modificada`, c?.source_id ?? null);
         break;
       }
       case "publicaciones.campana_eliminada":
-        ev("campana", `${typeof m.name === "string" ? m.name : "Una campaña"} eliminada`);
+        if (typeof m.unida_en === "string" && typeof m.name === "string") ev("campana", `«${m.name}» unida en «${m.unida_en}»`, typeof m.source_id === "string" ? m.source_id : null);
+        else ev("campana", `${typeof m.name === "string" ? m.name : "Una campaña"} eliminada`);
         break;
       case "publicaciones.destino_creado":
         ev("grupo", `${grupo.get(id) ?? "Un grupo"} agregado a Publicaciones`);

@@ -21,7 +21,7 @@ const masMinutos = (iso: string, min: number) => new Date(Date.parse(iso) + min 
 function detalle(t: Traductor, e: Envio, marcas: Marca[]): string {
   switch (e.estado) {
     case "enviada":
-      return `${e.enviadas} ${t("de")} ${e.corridas.length} ${t("grupos")}${e.primerEnvio && e.ultimoEnvio ? `, ${horaLocal(e.primerEnvio)}${e.primerEnvio === e.ultimoEnvio ? "" : ` ${t("a")} ${horaLocal(e.ultimoEnvio)}`}` : ""}`;
+      return `${e.enviadas} ${t("de")} ${e.corridas.length} ${e.corridas.length === 1 ? t("grupo") : t("grupos")}${e.primerEnvio && e.ultimoEnvio ? `, ${horaLocal(e.primerEnvio)}${e.primerEnvio === e.ultimoEnvio ? "" : ` ${t("a")} ${horaLocal(e.ultimoEnvio)}`}` : ""}`;
     case "espera_ok":
       return `${t("vence às")} ${horaLocal(masMinutos(e.salida, VENCE_MIN))} ${t("se ninguém aprovar")}`;
     case "frenada": {

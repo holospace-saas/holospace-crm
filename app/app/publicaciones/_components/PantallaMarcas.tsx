@@ -69,7 +69,10 @@ export function PantallaMarcas({ puedeConectar }: { puedeConectar: boolean }) {
       const r = await api<Resultado>(`/api/v1/publicaciones/fuentes/${m.id}`, { method: "PATCH", body: JSON.stringify({ accion }) });
       const aviso = r.aviso;
       const queAviso = aviso?.enviado ? `${t("Aviso enviado a")} «${aviso.grupos.join("», «")}».` : aviso && !aviso.enviado ? t("O aviso por WhatsApp não pôde ser enviado.") : "";
-      toast.success(`${accion === "retomar" ? `${m.name} ${t("retomada")}` : `${m.name} ${t("parada")}`}. ${queAviso}`.trim());
+      const texto = `${accion === "retomar" ? `${m.name} ${t("retomada")}` : `${m.name} ${t("parada")}`}. ${queAviso}`.trim();
+      // Si el aviso no salió, que se note: el cambio quedó hecho, pero nadie se enteró por WhatsApp.
+      if (aviso && !aviso.enviado) toast.warning(texto);
+      else toast.success(texto);
       setCambio(null);
       await cargar();
     } catch {
@@ -156,7 +159,9 @@ export function PantallaMarcas({ puedeConectar }: { puedeConectar: boolean }) {
                 {cambio.name} {t("volta a publicar agora.")}{" "}
                 {restantes(cambio).length === 0
                   ? t("Hoje não sobra nada dela para sair.")
-                  : `${t("Hoje ainda saem")} ${restantes(cambio).length} ${t("envios para")} ${maxGrupos(restantes(cambio))} ${maxGrupos(restantes(cambio)) === 1 ? t("grupo") : t("grupos")}:`}
+                  : restantes(cambio).length === 1
+                    ? `${t("Hoje ainda sai 1 envio para")} ${maxGrupos(restantes(cambio))} ${maxGrupos(restantes(cambio)) === 1 ? t("grupo") : t("grupos")}:`
+                    : `${t("Hoje ainda saem")} ${restantes(cambio).length} ${t("envios para")} ${maxGrupos(restantes(cambio))} ${maxGrupos(restantes(cambio)) === 1 ? t("grupo") : t("grupos")}:`}
               </p>
               {restantes(cambio).length > 0 && (
                 <ul className="list-disc pl-5">

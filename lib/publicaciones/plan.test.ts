@@ -62,15 +62,24 @@ describe("controles al guardar", () => {
   it("dice a qué hora recibe el último grupo, avisa límite, máximo y grupo pausado", () => {
     const c = { id: "c1", stagger_minutes: 12, slots: [{ weekday: 1, local_time: "19:40", product_index: null }], targets: [{ destination_id: "hol" }, { destination_id: "vqp" }, { destination_id: "gas" }] };
     const otras = [
-      { id: "c2", paused: false, slots: [1, 1, 1].map((w, i) => ({ weekday: w, local_time: `1${i}:00`, product_index: null })), targets: [{ destination_id: "gas" }] },
-      { id: "c3", paused: true, slots: [{ weekday: 1, local_time: "09:00", product_index: null }], targets: [{ destination_id: "gas" }] },
+      { id: "c2", name: "C2", paused: false, slots: [1, 1, 1].map((w, i) => ({ weekday: w, local_time: `1${i}:00`, product_index: null })), targets: [{ destination_id: "gas" }] },
+      { id: "c3", name: "C3", paused: true, slots: [{ weekday: 1, local_time: "09:00", product_index: null }], targets: [{ destination_id: "gas" }] },
     ];
     const r = controlesDeCampana(c, destinos, otras);
     expect(r).toContainEqual({ tipo: "ultimo_grupo", hora: "20:04" });
     expect(r).toContainEqual({ tipo: "despues_del_limite", grupo: "Gastronomía El Cantón", hora: "20:04", limite: "20:00", dia: 1 });
     // 1 de esta + 3 de c2 (c3 está pausada y no cuenta) = 4 > 3.
-    expect(r).toContainEqual({ tipo: "supera_el_maximo", grupo: "Gastronomía El Cantón", dia: 1, envios: 4, maximo: 3 });
-    expect(r).toContainEqual({ tipo: "grupo_pausado", grupo: "V,O,Q Puertos" });
+    expect(r).toContainEqual({ tipo: "supera_el_maximo", grupos: [{ grupo: "Gastronomía El Cantón", dias: [1], envios: 4, maximo: 3 }] });
+    expect(r).toContainEqual({ tipo: "grupos_pausados", grupos: ["V,O,Q Puertos"] });
+  });
+
+  it("nombra la otra campaña que ya sale a esa hora en los mismos grupos (aunque esté pausada)", () => {
+    const c = { id: "nueva", stagger_minutes: 3, slots: [{ weekday: 2, local_time: "19:30", product_index: null }, { weekday: 3, local_time: "11:00", product_index: null }], targets: [{ destination_id: "hol" }] };
+    const otras = [
+      { id: "vieja", name: "Póke · Lista Importados · 19:30", paused: true, slots: [{ weekday: 2, local_time: "19:30:00", product_index: null }], targets: [{ destination_id: "hol" }] },
+      { id: "ajena", name: "Otra en otro grupo", paused: false, slots: [{ weekday: 3, local_time: "11:00", product_index: null }], targets: [{ destination_id: "gas" }] },
+    ];
+    expect(controlesDeCampana(c, destinos, otras)).toContainEqual({ tipo: "horario_ocupado", choques: [{ dia: 2, hora: "19:30", campana: "Póke · Lista Importados · 19:30" }] });
   });
 
   it("sin horarios o sin grupos no hay nada que controlar", () => {
@@ -154,7 +163,8 @@ describe("aviso de marca", () => {
     );
   });
   it("frenada dice qué deja de salir; la de los lunes, qué hacer", () => {
-    expect(textoDelAvisoDeMarca("frenada", "Póke", "Javi", r.slice(0, 1))).toContain("Hoy dejan de salir 17:00 Póke · Las 6 elegidas.");
+    expect(textoDelAvisoDeMarca("frenada", "Póke", "Javi", r.slice(0, 1))).toContain("Hoy deja de salir 17:00 Póke · Las 6 elegidas.");
+    expect(textoDelAvisoDeMarca("frenada", "Póke", "Javi", r)).toContain("Hoy dejan de salir 17:00");
     expect(textoDelAvisoDeMarca("frenada_por_la_regla_de_los_lunes", "Póke", null, [])).toBe(
       "Póke quedó frenada desde hoy 00:00 por la regla de los lunes. Reanudala en Publicaciones › Marcas cuando las listas de esta semana estén cargadas.",
     );
