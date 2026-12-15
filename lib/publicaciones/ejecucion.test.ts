@@ -651,9 +651,9 @@ describe("tres intentos, sin repetidos y siempre con un final (doc de producto 1
   });
 
   it("solo el rechazo explícito se puede repetir", () => {
-    const m = (o: object) => clasificarMensaje({ status: "failed", external_id: null, error_code: "waha_error", error_message: null, ...o });
-    expect(m({ error_message: "waha_500" })).toBe("fallo");
-    expect(m({ error_message: "waha_timeout: el WAHA no respondió" })).toBe("incierto");
+    const m = (o: object) => clasificarMensaje({ status: "failed", external_id: null, error_code: "canal_error", error_message: null, ...o });
+    expect(m({ error_message: "canal_500" })).toBe("fallo");
+    expect(m({ error_message: "canal_timeout: no respondió" })).toBe("incierto");
     expect(m({ error_message: "fetch failed" })).toBe("incierto");
     expect(m({ status: "sent", external_id: "3EB0" })).toBe("salio");
   });
