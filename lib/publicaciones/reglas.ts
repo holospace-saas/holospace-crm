@@ -8,7 +8,7 @@
  * `false`, que pode voltar a ser avaliada no próximo tique.
  */
 import { horaNoFuso } from "@/lib/campanhas/relogio";
-import { inicioDeLaSemana, minutosLocales } from "./calendario";
+import { minutosLocales } from "./calendario";
 
 export type MotivoDeNaoEnviar =
   | "funcion_apagada"
@@ -84,10 +84,11 @@ export interface PausaDeMarca {
  * segunda 00:00. Enquanto espera, nada dela é preparado nem sai, em nenhum grupo.
  */
 export function marcaEnPausa(p: PausaDeMarca | null, now: Date, timezone: string): boolean {
-  if (!p) return false;
-  if (p.paused) return true;
-  if (!p.weeklyPause) return false;
-  return p.resumedAt === null || p.resumedAt.getTime() < inicioDeLaSemana(now, timezone).getTime();
+  // Desde el 14/12/2026 (pedido de Javi) una marca SOLO se frena si una persona toca «Frenar»: la
+  // pausa automática de cada lunes ya no frena nada, aunque la columna siga encendida. Doc de producto 13.
+  void now;
+  void timezone;
+  return !!p?.paused;
 }
 
 /** O que estava marcado para antes de retomarem ficou na pausa: não sai tarde. */

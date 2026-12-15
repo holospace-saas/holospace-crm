@@ -145,6 +145,12 @@ export const TEXTOS_PUBLICACIONES = {
   "45 minutos antes de cada horário. Sai se alguém responder OK; se ninguém responder, não sai.": { es: "45 minutos antes de cada horario. Sale si alguien responde OK; si nadie responde, no sale." },
   "45 minutos antes do horário": { es: "45 minutos antes del horario" },
   // Resultados (doc de producto 13).
+  // Si nadie dice NO, sale (regla 7, 14/12/2026).
+  "se ninguém disser NÃO": { es: "si nadie dice NO" },
+  "Saem se ninguém disser NÃO": { es: "Salen si nadie dice NO" },
+  "Sai se ninguém disser NÃO": { es: "Sale si nadie dice NO" },
+  "não foi possível pedir a aprovação a tempo": { es: "no se pudo pedir la aprobación a tiempo" },
+  "Sem resposta: saiu porque ninguém disse NÃO": { es: "Sin respuesta: salió porque nadie dijo NO" },
   "o WhatsApp falhou de novo ao enviar à mão": { es: "WhatsApp volvió a fallar al enviarla a mano" },
   "o grupo está pausado": { es: "el grupo está pausado" },
   "a marca está parada": { es: "la marca está frenada" },

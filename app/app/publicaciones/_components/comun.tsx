@@ -170,7 +170,7 @@ export function nombreDelFormato(t: Traductor, f: Formato): string {
 export function motivoEnPalabras(t: Traductor, motivo: string | null): string {
   switch (motivo) {
     case "marca_en_pausa": return t("a marca estava parada");
-    case "sin_aprobacion_a_tiempo": return t("ninguém aprovou a tempo");
+    case "sin_aprobacion_a_tiempo": return t("não foi possível pedir a aprovação a tempo");
     case "rechazada_por_el_aprobador": return t("foi rejeitada no WhatsApp");
     case "rechazada_en_pantalla": return t("foi rejeitada na tela");
     case "tope_diario": return t("o grupo já tinha o máximo do dia");
@@ -207,7 +207,7 @@ export function etiquetaDelEnvio(t: Traductor, e: EstadoDelEnvio): { tono: Tono;
     case "enviada": return { tono: "ok", texto: t("Enviada aos grupos") };
     case "aprobada": return { tono: "ok", texto: t("Aprovada") };
     case "enviando": return { tono: "ok", texto: t("Enviando") };
-    case "espera_ok": return { tono: "espera", texto: t("Espera seu OK") };
+    case "espera_ok": return { tono: "espera", texto: t("Sai se ninguém disser NÃO") };
     case "frenada": return { tono: "espera", texto: t("Parada") };
     case "pausada": return { tono: "espera", texto: t("Pausada") };
     case "preparando": return { tono: "neutro", texto: t("Preparando") };

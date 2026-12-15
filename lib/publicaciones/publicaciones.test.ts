@@ -147,20 +147,12 @@ describe("regras de envio", () => {
 
 describe("pausa de la marca y hora límite del grupo", () => {
   const BA = (iso: string) => new Date(`${iso}-03:00`); // hora de Buenos Aires
+  // Desde el 14/12/2026 solo frena una persona: la pausa de cada lunes ya no frena aunque esté encendida.
   const semanal = (resumedAt: Date | null) => ({ paused: false, weeklyPause: true, resumedAt });
 
-  it("la pausa de cada lunes arranca el lunes 00:00 local y no el domingo", () => {
-    const retomadaElViernes = semanal(BA("2026-12-11T15:00:00"));
-    expect(marcaEnPausa(retomadaElViernes, BA("2026-12-13T23:59:00"), TZ)).toBe(false); // domingo
-    expect(marcaEnPausa(retomadaElViernes, BA("2026-12-14T00:00:00"), TZ)).toBe(true); // lunes
-    expect(marcaEnPausa(retomadaElViernes, BA("2026-12-15T10:00:00"), TZ)).toBe(true); // sigue hasta que alguien retome
-  });
-
-  it("retomar el lunes destraba toda la semana; sin pausa semanal ni manual, nunca frena", () => {
-    expect(marcaEnPausa(semanal(BA("2026-12-14T14:00:00")), BA("2026-12-14T14:01:00"), TZ)).toBe(false);
-    expect(marcaEnPausa(semanal(BA("2026-12-14T14:00:00")), BA("2026-12-20T19:00:00"), TZ)).toBe(false);
-    expect(marcaEnPausa(semanal(null), BA("2026-12-16T10:00:00"), TZ)).toBe(true); // recién encendida: arranca frenada
-    expect(marcaEnPausa({ paused: false, weeklyPause: false, resumedAt: null }, BA("2026-12-14T10:00:00"), TZ)).toBe(false);
+  it("solo frena una persona: la pausa de cada lunes ya no frena", () => {
+    expect(marcaEnPausa(semanal(null), BA("2026-12-14T00:00:00"), TZ)).toBe(false);
+    expect(marcaEnPausa(semanal(BA("2026-12-11T18:00:00")), BA("2026-12-14T10:00:00"), TZ)).toBe(false);
     expect(marcaEnPausa({ paused: true, weeklyPause: false, resumedAt: null }, BA("2026-12-16T10:00:00"), TZ)).toBe(true);
     expect(marcaEnPausa(null, BA("2026-12-14T10:00:00"), TZ)).toBe(false);
   });

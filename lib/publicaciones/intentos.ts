@@ -30,13 +30,13 @@ export interface FilaDeMensaje {
   error_message: string | null;
 }
 
-/** Códigos con los que el mensaje seguro NO llegó a WhatsApp. */
+/** Códigos con los que el mensaje seguro NO llegó a WhatsApp. Un error `<canal>_<código HTTP>` es un rechazo explícito. */
 const NUNCA_SALIO = new Set(["pre_go_live", "channel_disabled", "storage_sign_failed", "publicacion_sin_conexion"]);
 
 export function clasificarMensaje(m: FilaDeMensaje): ResultadoDeIntento {
   if (m.external_id || ["sent", "delivered", "read"].includes(m.status)) return "salio";
   if (m.status !== "failed") return "incierto";
-  if (NUNCA_SALIO.has(m.error_code ?? "") || /^waha_\d{3}\b/.test(m.error_message ?? "")) return "fallo";
+  if (NUNCA_SALIO.has(m.error_code ?? "") || /^[a-z]+_\d{3}\b/.test(m.error_message ?? "")) return "fallo";
   return "incierto";
 }
 

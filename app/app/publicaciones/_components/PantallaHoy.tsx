@@ -15,7 +15,6 @@ import { useT } from "@/hooks/i18n/useT";
 import { api, Confirmar, diaYHora, Etiqueta, etiquetaDelEnvio, horaLocal, motivoEnPalabras, Pieza, type Envio, type Hoy, type Marca, type Traductor } from "./comun";
 
 const VISTA_PREVIA_MIN = 45;
-const VENCE_MIN = 30;
 const masMinutos = (iso: string, min: number) => new Date(Date.parse(iso) + min * 60_000).toISOString();
 
 function detalle(t: Traductor, e: Envio, marcas: Marca[]): string {
@@ -23,7 +22,7 @@ function detalle(t: Traductor, e: Envio, marcas: Marca[]): string {
     case "enviada":
       return `${e.enviadas} ${t("de")} ${e.corridas.length} ${e.corridas.length === 1 ? t("grupo") : t("grupos")}${e.primerEnvio && e.ultimoEnvio ? `, ${horaLocal(e.primerEnvio)}${e.primerEnvio === e.ultimoEnvio ? "" : ` ${t("a")} ${horaLocal(e.ultimoEnvio)}`}` : ""}`;
     case "espera_ok":
-      return `${t("vence às")} ${horaLocal(masMinutos(e.salida, VENCE_MIN))} ${t("se ninguém aprovar")}`;
+      return `${t("sai às")} ${e.hora} ${t("se ninguém disser NÃO")}`;
     case "frenada": {
       const m = marcas.find((x) => x.id === e.marcaId);
       return `${t("sai se você retomar")} ${m?.name ?? ""} ${t("antes das")} ${e.hora}`;
@@ -113,14 +112,14 @@ export function PantallaHoy() {
 
       {esperan.length > 0 && (
         <section className="space-y-2">
-          <h3 className="font-medium">{t("Espera seu OK")} ({esperan.length})</h3>
+          <h3 className="font-medium">{t("Saem se ninguém disser NÃO")} ({esperan.length})</h3>
           {esperan.map((e) => {
             const vista = hoy.vistas[e.slotId];
             return (
               <Card key={e.slotId} className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-sm">
-                    <b>{e.hora} · {e.campana}</b> · {e.corridas.length} {e.corridas.length === 1 ? t("grupo") : t("grupos")} · {t("vence às")} {horaLocal(masMinutos(e.salida, VENCE_MIN))}
+                    <b>{e.hora} · {e.campana}</b> · {e.corridas.length} {e.corridas.length === 1 ? t("grupo") : t("grupos")} · {t("sai às")} {e.hora} {t("se ninguém disser NÃO")}
                   </div>
                   <div className="flex gap-2">
                     {vista && <Button size="sm" variant="ghost" onClick={() => setVer(ver === e.slotId ? null : e.slotId)}>{ver === e.slotId ? t("Ocultar pré-visualização") : t("Ver pré-visualização")}</Button>}
