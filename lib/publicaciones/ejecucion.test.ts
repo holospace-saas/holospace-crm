@@ -213,12 +213,46 @@ describe("ciclo de una publicación", () => {
     expect(w.corridas[0]?.state).toBe("awaiting_approval");
   });
 
-  it("sin aprobación a tiempo vence y no sale nada", async () => {
+  it("si nadie dice NO, sale a su hora (regla 7, 14/12/2026)", async () => {
     const w = mundo(destino());
-    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
-    const r = await rodarPublicaciones(w.repo, w.fx, T("13:31"));
-    expect(r.vencidas).toBe(1);
-    expect(w.corridas[0]?.state).toBe("expired");
+    await w.pasada("12:30");
+    await w.pasada("12:59");
+    expect(w.enviados).toHaveLength(0);
+    await w.pasada("13:00");
+    expect(w.enviados).toHaveLength(1);
+    expect(w.corridas[0]?.state).toBe("sent");
+    expect(w.avisos).toHaveLength(0);
+  });
+
+  it("un NO antes de la hora la frena", async () => {
+    const w = mundo(destino());
+    await w.pasada("12:30");
+    w.respuestas.push("no");
+    await w.pasada("12:55");
+    await w.pasada("13:00");
+    expect(w.enviados).toHaveLength(0);
+    expect(w.corridas[0]?.state).toBe("rejected");
+  });
+
+  it("un NO tardío frena los grupos que todavía no la recibieron", async () => {
+    const w = mundo(destino({ slots: [slot({ offset_minutes: 6 } as never)] }));
+    await w.pasada("12:30");
+    w.corridas[0]!.state = "approved";
+    w.corridas[0]!.previewMessageId = "preview-run-1";
+    w.respuestas.push("no");
+    await w.pasada("13:06");
+    expect(w.enviados).toHaveLength(0);
+    expect(w.corridas[0]?.state).toBe("rejected");
+    expect(w.avisos[0]?.texto).toContain("no sale en los grupos que todavía no la recibieron");
+  });
+
+  it("sin vista previa no se publica: nadie pudo ver qué salía", async () => {
+    const w = mundo(destino());
+    w.fx.enviarVistaPrevia = async () => {
+      throw new Error("caído");
+    };
+    for (let m = 15; m <= 59; m++) await w.pasada(`12:${m}`);
+    for (let m = 0; m <= 31; m++) await w.pasada(`13:${String(m).padStart(2, "0")}`);
     expect(w.enviados).toHaveLength(0);
   });
 
@@ -465,12 +499,14 @@ describe("pausa de la marca (los lunes, hasta confirmar las listas) y hora lími
   const conMarca = (marca: SlotDeDestino["marca"], o: Partial<DestinoActivo> = {}) => destino({ slots: [slot({ marca })], ...o });
   const lunesSinRetomar = { paused: false, weeklyPause: true, resumedAt: new Date("2026-12-11T18:00:00Z") };
 
-  it("el lunes, sin que nadie confirme las listas, no se prepara ni se pide aprobación", async () => {
+  it("la pausa de los lunes ya no frena: solo se frena si alguien toca «Frenar» (14/12/2026)", async () => {
     const w = mundo(conMarca(lunesSinRetomar));
     await rodarPublicaciones(w.repo, w.fx, T("12:30"));
-    await rodarPublicaciones(w.repo, w.fx, T("13:10"));
-    expect(w.corridas).toHaveLength(0);
-    expect(w.previews).toHaveLength(0);
+    expect(w.previews).toHaveLength(1);
+    const f = mundo(conMarca({ ...lunesSinRetomar, paused: true }));
+    await rodarPublicaciones(f.repo, f.fx, T("12:30"));
+    await rodarPublicaciones(f.repo, f.fx, T("13:10"));
+    expect(f.corridas).toHaveLength(0);
   });
 
   it("retomada antes de la hora, el horario sale normal", async () => {
@@ -483,7 +519,9 @@ describe("pausa de la marca (los lunes, hasta confirmar las listas) y hora lími
   });
 
   it("retomada después de la hora, ese horario no sale tarde", async () => {
-    const w = mundo(conMarca({ ...lunesSinRetomar, resumedAt: T("13:05") }));
+    const w = mundo(conMarca({ ...lunesSinRetomar, paused: true }));
+    await rodarPublicaciones(w.repo, w.fx, T("12:30"));
+    (w.repo as unknown as { destinos: () => Promise<DestinoActivo[]> }).destinos = async () => [conMarca({ ...lunesSinRetomar, resumedAt: T("13:05") })];
     await rodarPublicaciones(w.repo, w.fx, T("13:10"));
     expect(w.corridas).toHaveLength(0);
     expect(w.enviados).toHaveLength(0);
@@ -627,7 +665,7 @@ describe("tres intentos, sin repetidos y siempre con un final (doc de producto 1
     expect(w.avisos[0]!.texto).toContain("se publica ahora");
   });
 
-  it("falta el OK: un solo recordatorio, desde 15 minutos antes", async () => {
+  it("sin respuesta: un solo recordatorio, desde 15 minutos antes", async () => {
     const w = mundo(destino());
     await w.pasada("12:30");
     await w.pasada("12:40");

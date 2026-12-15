@@ -843,7 +843,7 @@ const hhmmLocal = (iso: string) => new Intl.DateTimeFormat("es-AR", { timeZone: 
 /** Por qué no salió, en palabras. Los códigos son los de `ejecucion.ts` y `reglas.ts`. */
 export const MOTIVOS_EN_PALABRAS: Record<string, string> = {
   marca_en_pausa: "la marca estaba frenada",
-  sin_aprobacion_a_tiempo: "nadie aprobó a tiempo",
+  sin_aprobacion_a_tiempo: "no se pudo pedir la aprobación a tiempo",
   rechazada_por_el_aprobador: "la rechazaron en WhatsApp",
   rechazada_en_pantalla: "la rechazaron en la pantalla",
   tope_diario: "el grupo ya tenía su máximo del día",

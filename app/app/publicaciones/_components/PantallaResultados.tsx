@@ -148,7 +148,7 @@ export function PantallaResultados() {
                               <td className="p-3 font-medium">{g.grupo}</td>
                               <td className="p-3"><Etiqueta tono={eg.tono}>{eg.texto}</Etiqueta></td>
                               <td className="p-3" colSpan={3}>
-                                <p>{g.aprobada ? `${t("Aprovada às")} ${horaLocal(g.aprobada)}` : t("Sem aprovação")}</p>
+                                <p>{g.aprobada ? `${t("Aprovada às")} ${horaLocal(g.aprobada)}` : g.estado === "salio" ? t("Sem resposta: saiu porque ninguém disse NÃO") : t("Sem aprovação")}</p>
                                 {g.intentos.length === 0 && <p>{t("Não chegou a ser tentado.")}</p>}
                                 {g.intentos.map((x, n) => (
                                   <p key={n}>

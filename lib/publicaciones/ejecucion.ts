@@ -348,11 +348,21 @@ async function leerRespuesta(repo: Repo, fx: Efectos, destinos: readonly Destino
       return;
     }
   }
+  // Si nadie dice NO, sale (pedido de Javi, 14/12/2026; doc de producto 13, regla 7): llegada la hora
+  // se aprueba sola, sin `approved_at` (así se distingue del OK), y sale en esta misma pasada.
+  if (now.getTime() >= c.scheduledFor.getTime()) {
+    if (await repo.cambiarEstado(c.id, ["awaiting_approval"], { state: "approved", approved_at: null })) {
+      r.aprobadas++;
+      logger.info("publicaciones.aprobada_sin_respuesta", { corrida_id: c.id, hora: c.scheduledFor.toISOString() });
+      await enviar(repo, fx, d, { ...c, state: "approved" }, now, r);
+    }
+    return;
+  }
   const falta = c.scheduledFor.getTime() - now.getTime();
   if (slot && falta > 0 && falta <= RECORDATORIO_MIN * 60_000) {
     const hora = (h: number) => new Intl.DateTimeFormat("es-AR", { timeZone: d.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(h));
     try {
-      await fx.recordar(d, slot, c, `⏰ Falta tu OK: «${slot.campaign_name}» sale a las ${hora(c.scheduledFor.getTime())}. Si nadie aprueba hasta las ${hora(c.scheduledFor.getTime() + TOLERANCIA_MIN * 60_000)}, no se publica.`);
+      await fx.recordar(d, slot, c, `⏰ «${slot.campaign_name}» sale a las ${hora(c.scheduledFor.getTime())}. Si no querés que salga, respondé NO a la vista previa antes de esa hora.`);
     } catch (e) {
       logger.warn("publicaciones.recordatorio_fallido", { corrida_id: c.id, error: e instanceof Error ? e.message : String(e) });
     }
@@ -447,7 +457,7 @@ async function enviar(repo: Repo, fx: Efectos, d: DestinoActivo, c: CorridaFila,
 
 const ABIERTOS: readonly EstadoDeCorrida[] = ["preparing", "awaiting_approval", "approved", "sending"];
 const MOTIVO_CORTO: Record<string, string> = {
-  sin_aprobacion_a_tiempo: "nadie aprobó a tiempo",
+  sin_aprobacion_a_tiempo: "no se pudo pedir la aprobación a tiempo",
   envio_manual_fallo: "WhatsApp volvió a fallar al enviarla a mano",
   tres_intentos: "WhatsApp falló en los 3 intentos",
   envio_rechazado: "WhatsApp falló y se pasó la hora",
@@ -504,6 +514,29 @@ async function avisarLoQueNoSalio(repo: Repo, fx: Efectos, organizationId: strin
 }
 
 /**
+ * Un NO que llega cuando la publicación ya está aprobada (por OK o porque nadie respondió) frena los
+ * grupos que todavía no la recibieron. Lo que ya salió no se puede borrar. «Enviar ahora» no se frena:
+ * lo pidió una persona después.
+ */
+async function frenadaPorUnNo(repo: Repo, fx: Efectos, destinos: readonly DestinoActivo[], d: DestinoActivo, c: CorridaFila, now: Date, r: Resultado): Promise<boolean> {
+  if (horaManual(c.motivo) || !c.previewMessageId) return false;
+  const slot = d.slots.find((s) => s.id === c.slotId);
+  const conv = slot ? conversacionDeAprobacion(d, slot) : null;
+  if (!slot || !conv) return false;
+  const respuestas = await repo.respuestasA(conv, c.previewMessageId, new Date(c.scheduledFor.getTime() - 24 * 3600_000));
+  if (!respuestas.some((t) => interpretarRespuesta(t) === "rechazar")) return false;
+  if (await repo.cambiarEstado(c.id, ["approved"], { state: "rejected", state_reason: "rechazada_por_el_aprobador" })) {
+    r.rechazadas++;
+    try {
+      await fx.avisarDecision(d, slot, c, "rechazar", `❌ Frenada: «${slot.campaign_name}» no sale en los grupos que todavía no la recibieron.`);
+    } catch (e) {
+      logger.warn("publicaciones.aviso_de_decision_fallido", { corrida_id: c.id, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return true;
+}
+
+/**
  * La marca de la corrida está en pausa (o la corrida quedó dentro de una pausa ya retomada): no se
  * prepara, no se lee la aprobación y no se manda. Mientras la pausa sigue y todavía hay tiempo,
  * espera; si ya no hay tiempo, o el horario pasó durante la pausa, vence: no sale tarde.
@@ -538,7 +571,7 @@ export async function rodarPublicaciones(repo: Repo, fx: Efectos, now: Date): Pr
       if (await frenadaPorLaMarca(repo, d, c, now, r)) continue;
       if (c.state === "preparing") await preparar(repo, fx, d, c, now, r);
       else if (c.state === "awaiting_approval") await leerRespuesta(repo, fx, destinos, d, c, now, r);
-      else if (c.state === "approved") await enviar(repo, fx, d, c, now, r);
+      else if (c.state === "approved" && !(await frenadaPorUnNo(repo, fx, destinos, d, c, now, r))) await enviar(repo, fx, d, c, now, r);
     }
     try {
       await avisarLoQueNoSalio(repo, fx, orgId, destinos, now);

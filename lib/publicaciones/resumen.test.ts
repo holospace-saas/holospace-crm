@@ -16,7 +16,7 @@ describe("resumen de las 21:00", () => {
     ]))!;
     expect(txt).toContain("Resumen de hoy, 14/12");
     expect(txt).toContain("Salieron 2 de 5 envíos");
-    expect(txt).toContain("• 17:00 Póke · Las 6 elegidas: nadie aprobó a tiempo");
+    expect(txt).toContain("• 17:00 Póke · Las 6 elegidas: no se pudo pedir la aprobación a tiempo");
     expect(txt).toContain("• 19:30 Póke · Listado de nacionales (1 de 3 grupos): WhatsApp falló en los 3 intentos");
     expect(txt).toContain("Sin confirmar");
   });

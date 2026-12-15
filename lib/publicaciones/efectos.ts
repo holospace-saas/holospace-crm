@@ -67,7 +67,7 @@ export function encabezadoDeVistaPrevia(d: DestinoActivo, c: CorridaFila, slot: 
   return [
     `PUBLICACIÓN PARA APROBAR: "${slot.campaign_name}"`,
     `Sale hoy a las ${hora} en el grupo "${d.name}", como ${NOMBRE_DE_FORMATO[formato]}.`,
-    `¿Aceptás que salga? Respondé OK para publicarla o NO para cancelarla.${slot.grupo_aprobacion ? " Vale la primera respuesta que llegue." : ""} Si nadie responde antes de la hora, no se publica.`,
+    `Si no querés que salga, respondé NO antes de esa hora. Si nadie responde, sale.${slot.grupo_aprobacion ? " Vale la primera respuesta que llegue." : ""}`,
     "",
     "────────────",
     "Contenido:",

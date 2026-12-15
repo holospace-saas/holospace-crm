@@ -3,7 +3,7 @@
 /**
  * MARCAS: cada marca publica o está frenada. Frenada, no sale nada de ella a ningún grupo.
  * El estado es la etiqueta (con desde cuándo y quién); cambiarlo es el botón «Reanudar X» o
- * «Frenar X», que antes dice qué va a pasar hoy. La regla de los lunes es un interruptor.
+ * «Frenar X», que antes dice qué va a pasar hoy. Una marca solo se frena si alguien toca ese botón.
  */
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -50,16 +50,6 @@ export function PantallaMarcas({ puedeConectar }: { puedeConectar: boolean }) {
       setListas((x) => ({ ...x, [m.id]: r.listas.length }));
     } catch {
       setListas((x) => ({ ...x, [m.id]: "error" }));
-    }
-  }
-
-  async function regla(m: Marca, valor: boolean) {
-    try {
-      await api(`/api/v1/publicaciones/fuentes/${m.id}`, { method: "PATCH", body: JSON.stringify({ weekly_pause: valor }) });
-      toast.success(valor ? `${m.name}: ${t("vai parar toda segunda às 00:00 até ser retomada.")}` : `${m.name}: ${t("já não para sozinha às segundas.")}`);
-      await cargar();
-    } catch {
-      toast.error(t("Não foi possível salvar."));
     }
   }
 
@@ -125,11 +115,6 @@ export function PantallaMarcas({ puedeConectar }: { puedeConectar: boolean }) {
                   {listas[m.id] === "error" && <Etiqueta tono="error">{t("Não responde")}</Etiqueta>}
                   {typeof listas[m.id] === "number" && <Etiqueta tono="ok">{t("Conectado")}: {listas[m.id]} {t("listas")}</Etiqueta>}
                   <Button size="sm" variant="ghost" onClick={() => void probar(m)}>{t("Testar conexão")}</Button>
-                </dd>
-                <dt className="text-muted-foreground">{t("Regra das segundas")}</dt>
-                <dd className="flex items-center gap-2">
-                  <Switch id={`regla-${m.id}`} checked={m.weekly_pause} onCheckedChange={(v) => void regla(m, v)} />
-                  <Label htmlFor={`regla-${m.id}`} className="font-normal">{t("Parar toda segunda às 00:00 até ser retomada")}</Label>
                 </dd>
                 <dt className="text-muted-foreground">{t("Campanhas")}</dt>
                 <dd>{deLaMarca.length}</dd>
