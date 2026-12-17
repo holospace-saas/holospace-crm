@@ -291,7 +291,10 @@ export function crearEfectos(db: SupabaseClient): Efectos {
       const decision = decidePacing({
         now,
         knobs: k.knobs,
-        state: estado,
+        // El máximo de Publicaciones es SOLO el de cada grupo (pedido de Javi, 16/12/2026): los envíos
+        // del día no cuentan contra un tope total del número. La ventana horaria y la pausa entre
+        // mensajes siguen valiendo.
+        state: { ...estado, sentToday: 0, abordagensToday: 0 },
         crmDailyLimit: linha.daily_message_limit ?? null,
         banRisk: canalTemRiscoDeBanimento(linha.provider),
       });
